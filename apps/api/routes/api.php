@@ -1,6 +1,6 @@
 <?php
 
-use Illuminate\Support\Facades\DB;
+use App\Models\Market;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', function () {
@@ -12,11 +12,20 @@ Route::get('/health', function () {
 });
 
 Route::get('/markets', function () {
-    $markets = DB::table('markets')
+    $markets = Market::query()
         ->where('status', 'published')
         ->orderBy('name')
         ->limit(100)
-        ->get(['id', 'name', 'slug', 'city', 'postal_code', 'address', 'description', 'opening_days']);
+        ->get([
+            'id',
+            'name',
+            'slug',
+            'city',
+            'postal_code',
+            'address',
+            'description',
+            'opening_days',
+        ]);
 
     return response()->json(['data' => $markets]);
 });
