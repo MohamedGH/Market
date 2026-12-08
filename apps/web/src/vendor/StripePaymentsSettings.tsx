@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AlertCircle, CheckCircle2, CreditCard, ExternalLink, LoaderCircle, RefreshCw, ShieldCheck, Smartphone } from "lucide-react";
-import { ApiError, apiRequest } from "../lib/api";
+import { apiRequest } from "../lib/api";
 import type { VendorProfile } from "../auth/types";
 
 type Props = { token: string; vendor: VendorProfile };
