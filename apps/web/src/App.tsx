@@ -1,4 +1,8 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import AuthScreen from "./auth/AuthScreen";
+import SellerPortal from "./vendor/SellerPortal";
+import { apiRequest } from "./lib/api";
+import type { AuthSession, AuthMeResponse } from "./auth/types";
 import {
   Activity, ArrowUpRight, Bell, CalendarDays, Check, ChevronDown, CircleHelp,
   Clock3, CreditCard, Download, Ellipsis, Euro, Filter, Heart, LayoutDashboard,
@@ -130,7 +134,7 @@ function SimplePage({ title, description, icon: Icon }: { title: string; descrip
   return <><SectionHeading title={title} subtitle={description} /><section className="panel empty-friendly"><div className="empty-icon"><Icon size={25} /></div><h3>Votre espace prend forme</h3><p>Cette section est prévue dans le produit. Son branchement aux données réelles sera réalisé dans les prochaines itérations.</p></section></>;
 }
 
-export default function App() {
+function DemoApp() {
   const [role,setRole]=useState<Role>("vendor");
   const [activePage,setActivePage]=useState("overview");
   const [query,setQuery]=useState("");
@@ -194,4 +198,44 @@ export default function App() {
     </main>
     {saleOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setSaleOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="sale-title"><div className="modal-head"><div><span className="eyebrow">CAISSE RAPIDE</span><h2 id="sale-title">Enregistrer une vente</h2></div><button className="icon-button" onClick={()=>setSaleOpen(false)} aria-label="Fermer"><X size={18} /></button></div><label className="field-label">Montant encaissé (€)<input autoFocus type="number" min="0.01" step="0.01" value={saleAmount} onChange={event=>setSaleAmount(event.target.value)} /></label><div className="modal-note"><Check size={16} /> Démonstration locale : cette vente reste dans la session du navigateur.</div><div className="modal-actions"><button className="button secondary" onClick={()=>setSaleOpen(false)}>Annuler</button><button className="button primary" onClick={addSale}>Enregistrer la vente <ArrowUpRight size={15} /></button></div></section></div>}
   </div>;
+}
+
+
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [demo, setDemo] = useState(false);
+
+  useEffect(() => {
+    const token = window.sessionStorage.getItem("marche-connect-token");
+    if (!token) {
+      setChecking(false);
+      return;
+    }
+
+    apiRequest<AuthMeResponse>("/auth/me", token)
+      .then((result) => setSession({ token, user: result.user, vendors: result.vendors }))
+      .catch(() => window.sessionStorage.removeItem("marche-connect-token"))
+      .finally(() => setChecking(false));
+  }, []);
+
+  async function logout() {
+    const token = session?.token;
+    window.sessionStorage.removeItem("marche-connect-token");
+    setSession(null);
+    if (token) {
+      try {
+        await apiRequest("/auth/logout", token, { method: "POST" });
+      } catch {
+        // The local session is cleared even when the network is unavailable.
+      }
+    }
+  }
+
+  if (demo) return <DemoApp />;
+  if (checking) return <main className="auth-loading"><span className="seller-spinner" /> Vérification de votre session…</main>;
+  if (!session) return <AuthScreen onAuthenticated={setSession} onDemo={() => setDemo(true)} />;
+  if (session.vendors.length === 0) return <main className="auth-loading">Aucun espace vendeur n'est associé à ce compte. Contactez l'administration.</main>;
+
+  return <SellerPortal token={session.token} user={session.user} vendor={session.vendors[0]} onLogout={() => void logout()} />;
 }

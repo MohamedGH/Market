@@ -1,40 +1,39 @@
-import type { ApiError, MarketSummary } from "@marche-connect/shared";
-
 const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000/api").replace(/\/$/, "");
 
-export class ApiRequestError extends Error {
-  constructor(
-    message: string,
-    public readonly status: number,
-    public readonly details?: ApiError,
-  ) {
+export type ApiErrorPayload = {
+  message?: string;
+  errors?: Record<string, string[]>;
+};
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, public readonly fields?: Record<string, string[]>) {
     super(message);
-    this.name = "ApiRequestError";
+    this.name = "ApiError";
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      Accept: "application/json",
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
+export async function apiRequest<T>(
+  path: string,
+  token?: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", "Bearer " + token);
 
-  const payload: unknown = await response.json().catch(() => null);
+  let response: Response;
+  try {
+    response = await fetch(API_BASE_URL + path, { ...init, headers });
+  } catch {
+    throw new ApiError("Impossible de joindre l'API. Vérifiez que Laravel est démarré et que VITE_API_URL est correct.", 0);
+  }
+
+  const payload = await response.json().catch(() => null) as ApiErrorPayload | null;
   if (!response.ok) {
-    const details = payload && typeof payload === "object" ? payload as ApiError : undefined;
-    throw new ApiRequestError(details?.message ?? "Une erreur est survenue.", response.status, details);
+    const fieldMessages = payload?.errors ? Object.values(payload.errors).flat() : [];
+    throw new ApiError(fieldMessages[0] ?? payload?.message ?? "Une erreur est survenue.", response.status, payload?.errors);
   }
+
   return payload as T;
-}
-
-export function getMarkets(): Promise<{ data: MarketSummary[] }> {
-  return request<{ data: MarketSummary[] }>("/markets");
-}
-
-export function getApiHealth(): Promise<{ status: string; application: string; timestamp: string }> {
-  return request("/health");
 }
