@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import {
   Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign,
   LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart,
-  Store, TrendingDown, TrendingUp, Wallet, X,
+  Store, TrendingDown, TrendingUp, X,
 } from "lucide-react";
 import { apiRequest } from "../lib/api";
 import type { VendorProfile, AuthUser } from "../auth/types";
@@ -316,7 +316,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
           {modal === "product" && <>
             <div className="seller-form-grid"><label>Nom du produit<input name="name" defaultValue={editingProduct?.name ?? ""} required maxLength={160} /></label><label>Référence / SKU<input name="sku" defaultValue={editingProduct?.sku ?? ""} maxLength={80} /></label><label>Catégorie<input name="category" defaultValue={editingProduct?.category ?? ""} maxLength={100} /></label><label>Unité<select name="unit" defaultValue={editingProduct?.unit ?? "piece"}><option value="piece">Pièce</option><option value="kg">Kilogramme</option><option value="100g">100 grammes</option><option value="liter">Litre</option><option value="lot">Lot</option><option value="barquette">Barquette</option><option value="botte">Botte</option><option value="boite">Boîte</option><option value="pot">Pot</option><option value="pack">Pack</option></select></label><label>Prix de vente (€)<input name="price" type="number" step="0.01" min="0.01" defaultValue={editingProduct?.price ?? ""} required /></label><label>Coût d'achat unitaire (€)<input name="cost_price" type="number" step="0.01" min="0" defaultValue={editingProduct?.cost_price ?? 0} required /></label>
-              {!editingProduct && <><label>Stock initial<input name="initial_stock" type="number" step="0.001" min="0" defaultValue="0" /></label><label>Seuil d'alerte<input name="alert_threshold" type="number" step="0.001" min="0" defaultValue="2" /></label>}
+              {!editingProduct && <><label>Stock initial<input name="initial_stock" type="number" step="0.001" min="0" defaultValue="0" /></label><label>Seuil d'alerte<input name="alert_threshold" type="number" step="0.001" min="0" defaultValue="2" /></label></>}
             </div>
             <label className="seller-checkbox"><input type="checkbox" name="is_published" defaultChecked={editingProduct?.is_published ?? false} /> Publier ce produit dans la vitrine consommateur</label>
           </>}
