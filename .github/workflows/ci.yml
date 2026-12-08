@@ -40,5 +40,5 @@ jobs:
         working-directory: apps/api
       - run: composer install --no-interaction --prefer-dist --no-progress
         working-directory: apps/api
-      - run: php artisan test
+      - run: composer test
         working-directory: apps/api

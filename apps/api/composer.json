@@ -28,7 +28,7 @@
       "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
       "@php artisan package:discover --ansi"
     ],
-    "test": "@php artisan test",
+    "test": "@php vendor/bin/phpunit",
     "format": "vendor/bin/pint"
   },
   "config": {
