@@ -35,6 +35,7 @@ class SaleController extends VendorController
             'items.*.product_id' => ['required', 'integer'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
+            'items.*.cost_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'discount_total' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['required', 'in:cash,card,transfer,other'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
@@ -69,13 +70,14 @@ class SaleController extends VendorController
                 // Offline sales carry the price observed by the seller at checkout time.
                 // Online clients may omit it and keep using the authoritative catalog price.
                 $unitPrice = isset($line['unit_price']) ? (float) $line['unit_price'] : (float) $product->price;
+                $costPrice = isset($line['cost_price']) ? (float) $line['cost_price'] : (float) $product->cost_price;
                 $lineTotal = round($unitPrice * $quantity, 2);
                 $subtotal += $lineTotal;
                 $preparedItems[] = [
                     'product' => $product,
                     'quantity' => $quantity,
                     'unit_price' => $unitPrice,
-                    'cost_price' => (float) $product->cost_price,
+                    'cost_price' => $costPrice,
                     'line_total' => $lineTotal,
                 ];
             }

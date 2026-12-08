@@ -328,7 +328,12 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           if (quantity > available) throw new Error("Stock local insuffisant : " + available + " " + product.unit + " disponible(s).");
           kind = "sale";
           payload = {
-            items: [{ product_id: productId, quantity, unit_price: Number(product.price) }],
+            items: [{
+              product_id: productId,
+              quantity,
+              unit_price: Number(product.price),
+              cost_price: Number(product.cost_price),
+            }],
             payment_method: value("payment_method") as OfflineSalePayload["payment_method"],
             sold_at: new Date().toISOString(),
             idempotency_key: idempotencyKey,

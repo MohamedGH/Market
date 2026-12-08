@@ -1,5 +1,5 @@
 export type OfflineSalePayload = {
-  items: Array<{ product_id: number; quantity: number; unit_price: number }>;
+  items: Array<{ product_id: number; quantity: number; unit_price: number; cost_price: number }>;
   payment_method: "cash" | "card" | "transfer" | "other";
   sold_at: string;
   idempotency_key: string;

@@ -145,12 +145,14 @@ class VendorWorkspaceTest extends TestCase
                 'product_id' => $product['id'],
                 'quantity' => 2,
                 'unit_price' => 4.25,
+                'cost_price' => 1.10,
             ]],
             'payment_method' => 'cash',
             'sold_at' => $soldAt,
             'idempotency_key' => (string) Str::uuid(),
         ])->assertCreated()
             ->assertJsonPath('data.items.0.unit_price', '4.25')
+            ->assertJsonPath('data.items.0.cost_price', '1.10')
             ->assertJsonPath('data.total', '8.50');
 
         $this->assertDatabaseHas('sales', [
