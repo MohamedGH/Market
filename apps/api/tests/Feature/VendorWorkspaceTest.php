@@ -1,0 +1,148 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class VendorWorkspaceTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function registerVendor(): array
+    {
+        $response = $this->postJson('/api/auth/register', [
+            'name' => 'Camille Marchand',
+            'email' => 'camille@example.test',
+            'password' => 'market-connect-strong-password',
+            'password_confirmation' => 'market-connect-strong-password',
+            'business_name' => 'Les Jardins du Marché',
+            'city' => 'Lille',
+        ]);
+
+        $response->assertCreated();
+
+        return [
+            'token' => $response->json('token'),
+            'vendor_id' => $response->json('vendors.0.id'),
+            'user_id' => $response->json('user.id'),
+        ];
+    }
+
+    public function test_registration_creates_a_seller_and_an_api_token(): void
+    {
+        $account = $this->registerVendor();
+
+        $this->assertDatabaseHas('users', ['id' => $account['user_id'], 'email' => 'camille@example.test']);
+        $this->assertDatabaseHas('vendors', ['id' => $account['vendor_id'], 'owner_user_id' => $account['user_id']]);
+
+        $this->withToken($account['token'])
+            ->getJson('/api/auth/me')
+            ->assertOk()
+            ->assertJsonPath('user.id', $account['user_id']);
+    }
+
+    public function test_vendor_endpoints_require_authentication_and_enforce_ownership(): void
+    {
+        $account = $this->registerVendor();
+        $otherVendor = User::create([
+            'name' => 'Autre vendeur',
+            'email' => 'other@example.test',
+            'password' => 'another-strong-password',
+        ])->vendors()->create([
+            'business_name' => 'Autre stand',
+            'slug' => 'autre-stand',
+            'status' => 'pending',
+        ]);
+
+        $this->getJson('/api/vendor/'.$account['vendor_id'].'/products')->assertUnauthorized();
+
+        $this->withToken($account['token'])
+            ->getJson('/api/vendor/'.$otherVendor->id.'/products')
+            ->assertNotFound();
+    }
+
+    public function test_vendor_can_manage_products_stock_sales_losses_and_profitability(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+
+        $productResponse = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Tomates anciennes',
+            'sku' => 'TOM-001',
+            'category' => 'Fruits et légumes',
+            'price' => 4.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 10,
+            'alert_threshold' => 2,
+        ]);
+
+        $productResponse->assertCreated()->assertJsonPath('data.stock_quantity', 10);
+        $productId = $productResponse->json('data.id');
+
+        $this->withHeaders($headers)->patchJson('/api/vendor/'.$account['vendor_id'].'/products/'.$productId, [
+            'price' => 4.75,
+        ])->assertOk()->assertJsonPath('data.price', 4.75);
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+            'items' => [['product_id' => $productId, 'quantity' => 2]],
+            'payment_method' => 'cash',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('data.total', '9.50');
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', [
+            'product_id' => $productId,
+            'loss_type' => 'spoiled',
+            'quantity' => 1,
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('data.unit_cost', '1.20');
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', [
+            'category' => 'Emplacement',
+            'label' => 'Droit de place',
+            'amount' => 5,
+            'spent_on' => now()->toDateString(),
+        ])->assertCreated();
+
+        $this->withHeaders($headers)->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
+            ->assertOk()->assertJsonPath('data.0.quantity', 7);
+
+        $this->withHeaders($headers)->getJson('/api/vendor/'.$account['vendor_id'].'/dashboard')
+            ->assertOk()
+            ->assertJsonPath('revenue', 9.5)
+            ->assertJsonPath('cost_of_goods', 2.4)
+            ->assertJsonPath('losses_cost', 1.2)
+            ->assertJsonPath('expenses', 5)
+            ->assertJsonPath('estimated_result', 0.9);
+    }
+
+    public function test_sale_idempotency_prevents_duplicate_stock_decrements(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Pommes',
+            'price' => 3,
+            'cost_price' => 1,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+
+        $key = (string) Str::uuid();
+        $payload = [
+            'items' => [['product_id' => $product['id'], 'quantity' => 1]],
+            'payment_method' => 'cash',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', $payload)->assertCreated();
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', $payload)
+            ->assertOk()->assertJsonPath('duplicate', true);
+
+        $this->assertDatabaseCount('sales', 1);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
+    }
+}
