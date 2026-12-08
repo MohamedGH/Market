@@ -83,6 +83,9 @@ class VendorWorkspaceTest extends TestCase
         $productResponse->assertCreated()->assertJsonPath('data.stock_quantity', 10);
         $productId = $productResponse->json('data.id');
 
+        $this->withHeaders($headers)->getJson('/api/vendor/'.$account['vendor_id'].'/products?search=TOMATES')
+            ->assertOk()->assertJsonCount(1, 'data');
+
         $this->withHeaders($headers)->patchJson('/api/vendor/'.$account['vendor_id'].'/products/'.$productId, [
             'price' => 4.75,
         ])->assertOk()->assertJsonPath('data.price', 4.75);

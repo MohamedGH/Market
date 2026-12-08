@@ -20,12 +20,12 @@ class ProductController extends VendorController
 
         $products = $vendor->products()
             ->where('is_active', true)
-            ->when($request->string('search')->isNotEmpty(), function ($query) use ($request): void {
-                $term = '%'.$request->string('search')->toString().'%';
+            ->when($request->filled('search'), function ($query) use ($request): void {
+                $term = '%'.strtolower($request->string('search')->toString()).'%';
                 $query->where(function ($subQuery) use ($term): void {
-                    $subQuery->where('name', 'ilike', $term)
-                        ->orWhere('sku', 'ilike', $term)
-                        ->orWhere('category', 'ilike', $term);
+                    $subQuery->whereRaw('LOWER(name) LIKE ?', [$term])
+                        ->orWhereRaw('LOWER(sku) LIKE ?', [$term])
+                        ->orWhereRaw('LOWER(category) LIKE ?', [$term]);
                 });
             })
             ->orderBy('name')
