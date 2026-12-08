@@ -1,0 +1,19 @@
+{
+  "name": "Marché Connect — Espace vendeur",
+  "short_name": "Marché Connect",
+  "description": "Gérez vos ventes et vos stocks, même sans connexion.",
+  "lang": "fr-FR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f8f4",
+  "theme_color": "#246b43",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

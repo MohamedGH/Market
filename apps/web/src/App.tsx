@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import AuthScreen from "./auth/AuthScreen";
 import SellerPortal from "./vendor/SellerPortal";
-import { apiRequest } from "./lib/api";
+import { ApiError, apiRequest } from "./lib/api";
 import type { AuthSession, AuthMeResponse } from "./auth/types";
 import {
   Activity, ArrowUpRight, Bell, CalendarDays, Check, ChevronDown, CircleHelp,
@@ -214,14 +214,34 @@ export default function App() {
     }
 
     apiRequest<AuthMeResponse>("/auth/me", token)
-      .then((result) => setSession({ token, user: result.user, vendors: result.vendors }))
-      .catch(() => window.sessionStorage.removeItem("marche-connect-token"))
+      .then((result) => {
+        const cached = { user: result.user, vendors: result.vendors };
+        window.sessionStorage.setItem("marche-connect-session", JSON.stringify(cached));
+        setSession({ token, ...cached });
+      })
+      .catch((reason) => {
+        if (reason instanceof ApiError && reason.status === 0) {
+          const cachedValue = window.sessionStorage.getItem("marche-connect-session");
+          if (cachedValue) {
+            try {
+              const cached = JSON.parse(cachedValue) as Pick<AuthSession, "user" | "vendors">;
+              setSession({ token, ...cached });
+            } catch {
+              window.sessionStorage.removeItem("marche-connect-session");
+            }
+          }
+        } else {
+          window.sessionStorage.removeItem("marche-connect-token");
+          window.sessionStorage.removeItem("marche-connect-session");
+        }
+      })
       .finally(() => setChecking(false));
   }, []);
 
   async function logout() {
     const token = session?.token;
     window.sessionStorage.removeItem("marche-connect-token");
+    window.sessionStorage.removeItem("marche-connect-session");
     setSession(null);
     if (token) {
       try {

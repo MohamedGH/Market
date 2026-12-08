@@ -126,6 +126,66 @@ class VendorWorkspaceTest extends TestCase
             ->assertJsonPath('estimated_result', 0.9);
     }
 
+
+    public function test_offline_sale_keeps_the_checkout_price_and_original_timestamp_when_synchronized(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Poires',
+            'price' => 4.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+
+        $soldAt = '2026-12-08T09:30:00.000Z';
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+            'items' => [[
+                'product_id' => $product['id'],
+                'quantity' => 2,
+                'unit_price' => 4.25,
+            ]],
+            'payment_method' => 'cash',
+            'sold_at' => $soldAt,
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()
+            ->assertJsonPath('data.items.0.unit_price', '4.25')
+            ->assertJsonPath('data.total', '8.50');
+
+        $this->assertDatabaseHas('sales', [
+            'vendor_id' => $account['vendor_id'],
+            'sold_at' => '2026-12-08 09:30:00',
+        ]);
+    }
+
+    public function test_stock_movement_idempotency_prevents_duplicate_offline_receipts(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Carottes',
+            'price' => 2.50,
+            'cost_price' => 0.80,
+            'unit' => 'kg',
+            'initial_stock' => 4,
+        ])->assertCreated()->json('data');
+
+        $payload = [
+            'product_id' => $product['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 3,
+            'reason' => 'Réapprovisionnement saisi hors connexion',
+            'idempotency_key' => (string) Str::uuid(),
+        ];
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
+
+        $this->assertDatabaseCount('stock_movements', 2);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 7]);
+    }
+
     public function test_sale_idempotency_prevents_duplicate_stock_decrements(): void
     {
         $account = $this->registerVendor();

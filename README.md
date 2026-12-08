@@ -71,6 +71,14 @@ Pour un autre hôte ou port API, modifier VITE_API_URL dans le fichier .env à l
 
 Les routes privées nécessitent un jeton Sanctum dans l'en-tête Authorization: Bearer. Les droits sont vérifiés sur le propriétaire du profil vendeur.
 
+## Mode hors connexion vendeur
+
+Après une première ouverture avec connexion, le navigateur conserve une copie locale du catalogue et des stocks. Les ventes et mouvements de stock saisis ensuite sont d'abord enregistrés dans IndexedDB sur l'appareil, puis envoyés à l'API dès le retour du réseau (événement `online`, retour dans l'onglet ou action manuelle). Le service worker met en cache l'application web pour permettre son rechargement hors connexion.
+
+Les opérations sont synchronisées dans leur ordre de saisie. Chaque opération garde sa clé UUID d'idempotence ; une nouvelle tentative ne doit donc pas créer une deuxième vente ou un deuxième mouvement. Les ventes hors ligne transmettent également le prix unitaire observé à la caisse et l'heure réelle de la vente : l'API conserve ces données dans l'historique au lieu de reprendre le prix du catalogue au moment de la synchronisation.
+
+En cas de conflit métier (par exemple stock devenu insuffisant sur le serveur), la file s'arrête à cette opération et la signale comme « à vérifier ». Les opérations suivantes restent en attente jusqu'à résolution puis nouvelle tentative. Les autres écritures (création/modification de produits, pertes et dépenses) nécessitent encore une connexion. Le cache local est propre au navigateur et à l'appareil ; il ne remplace pas une sauvegarde serveur ni une caisse certifiée.
+
 ## Règles importantes
 
 1. Chaque modification de stock crée un mouvement historisé.
@@ -110,7 +118,7 @@ docs/
 
 ## Étapes à venir
 
-- Mode hors connexion et synchronisation différée.
+- Mode hors connexion vendeur : catalogue et stocks mis en cache localement, ventes et mouvements conservés dans IndexedDB, synchronisation automatique à la reconnexion avec clés d'idempotence.
 - Sessions de caisse, tickets et remboursements.
 - Commandes et paiements marketplace.
 - Espace consommateur, organisateur et administration connectés.

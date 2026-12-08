@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign,
   LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart,
   Store, TrendingDown, TrendingUp, X,
 } from "lucide-react";
-import { apiRequest } from "../lib/api";
+import { ApiError, apiRequest } from "../lib/api";
 import type { VendorProfile, AuthUser } from "../auth/types";
+import {
+  enqueueOfflineOperation, failOfflineOperation, listOfflineOperations,
+  loadVendorSnapshot, removeOfflineOperation, retryOfflineOperations,
+  saveVendorSnapshot, type OfflineOperation, type OfflineSalePayload, type OfflineStockPayload,
+} from "../offline/offlineQueue";
 
 type Props = { token: string; user: AuthUser; vendor: VendorProfile; onLogout: () => void };
 type Product = {
@@ -15,7 +20,7 @@ type Product = {
 type StockMovement = { id: number; product_id: number; movement_type: string; quantity: number; reason: string | null; occurred_at: string; product?: { name: string; unit: string } };
 type Stock = { product_id: number; name: string; sku: string | null; unit: string; quantity: number; alert_threshold: number; is_low: boolean };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
-type Sale = { id: number; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[] };
+type Sale = { id: number | string; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[]; pending?: boolean; syncError?: string };
 type Loss = { id: number; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string } };
 type Expense = { id: number; category: string; label: string; amount: number; spent_on: string };
 type Dashboard = {
@@ -69,8 +74,14 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [syncing, setSyncing] = useState(false);
+  const [pendingOperations, setPendingOperations] = useState<OfflineOperation[]>([]);
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false);
+  const syncingRef = useRef(false);
 
   const base = "/vendor/" + vendor.id;
+  const snapshotKey = "vendor-" + vendor.id;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -92,14 +103,176 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       setLosses(lossResult.data);
       setExpenses(expenseResult.data);
       setDashboard(dashboardResult);
+      await saveVendorSnapshot({
+        key: snapshotKey,
+        updatedAt: new Date().toISOString(),
+        products: productResult.data,
+        stock: stockResult.data,
+        movements: movementResult.data,
+        sales: salesResult.data,
+        losses: lossResult.data,
+        expenses: expenseResult.data,
+        dashboard: dashboardResult,
+      });
+      setOffline(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Le chargement des données a échoué.");
+      if (reason instanceof ApiError && reason.status === 0) {
+        setOffline(true);
+      } else {
+        setError(reason instanceof Error ? reason.message : "Le chargement des données a échoué.");
+      }
     } finally {
       setLoading(false);
     }
   }, [base, token]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [snapshot, queued] = await Promise.all([
+          loadVendorSnapshot(snapshotKey),
+          listOfflineOperations(vendor.id),
+        ]);
+        if (cancelled) return;
+        if (snapshot) {
+          setProducts(snapshot.products as Product[]);
+          setStock(snapshot.stock as Stock[]);
+          setMovements(snapshot.movements as StockMovement[]);
+          setSales(snapshot.sales as Sale[]);
+          setLosses(snapshot.losses as Loss[]);
+          setExpenses(snapshot.expenses as Expense[]);
+          setDashboard(snapshot.dashboard as Dashboard);
+        }
+        setPendingOperations(queued);
+        setSnapshotLoaded(true);
+        if (navigator.onLine) void refresh();
+        else setLoading(false);
+      } catch (reason) {
+        if (!cancelled) {
+          setSnapshotLoaded(true);
+          setError(reason instanceof Error ? reason.message : "Le cache hors connexion est inaccessible.");
+          setLoading(false);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [refresh, snapshotKey, vendor.id]);
+
+  const projected = useMemo(() => {
+    const nextStock = stock.map((item) => ({ ...item }));
+    const byProduct = new Map(nextStock.map((item) => [item.product_id, item]));
+    for (const operation of pendingOperations) {
+      if (operation.status !== "pending") continue;
+      if (operation.kind === "sale") {
+        const payload = operation.payload as OfflineSalePayload;
+        for (const line of payload.items) {
+          const item = byProduct.get(line.product_id);
+          if (item) item.quantity = Math.round((item.quantity - line.quantity) * 1000) / 1000;
+        }
+      } else {
+        const payload = operation.payload as OfflineStockPayload;
+        const item = byProduct.get(payload.product_id);
+        if (item) item.quantity = Math.round((item.quantity + payload.quantity) * 1000) / 1000;
+      }
+    }
+    return {
+      stock: nextStock.map((item) => ({
+        ...item,
+        is_low: item.quantity <= item.alert_threshold,
+      })),
+      products: products.map((product) => ({
+        ...product,
+        stock_quantity: byProduct.get(product.id)?.quantity ?? projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity,
+      })),
+    };
+  }, [pendingOperations, products, stock]);
+
+  const visibleSales = useMemo(() => {
+    const localSales = pendingOperations
+      .filter((operation) => operation.kind === "sale")
+      .map((operation): Sale => {
+        const payload = operation.payload as OfflineSalePayload;
+        const total = payload.items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+        const firstProduct = products.find((product) => product.id === payload.items[0]?.product_id);
+        return {
+          id: "local-" + operation.id,
+          reference: operation.status === "failed" ? "À vérifier · " + operation.id.slice(0, 8) : "En attente · " + operation.id.slice(0, 8),
+          total,
+          payment_method: payload.payment_method,
+          sold_at: payload.sold_at,
+          pending: true,
+          syncError: operation.error,
+          items: payload.items.map((item, index) => ({
+            id: index,
+            label: products.find((product) => product.id === item.product_id)?.name ?? firstProduct?.name ?? "Produit",
+            quantity: item.quantity,
+            unit_price: item.unit_price,
+            line_total: item.unit_price * item.quantity,
+          })),
+        };
+      });
+    return [...localSales, ...sales].sort((a, b) => b.sold_at.localeCompare(a.sold_at));
+  }, [pendingOperations, products, sales]);
+
+  const syncQueue = useCallback(async () => {
+    if (!navigator.onLine || syncingRef.current) return;
+    syncingRef.current = true;
+    setSyncing(true);
+    let synchronizedAny = false;
+    try {
+      const queued = await listOfflineOperations(vendor.id);
+      for (const operation of queued) {
+        if (operation.status === "failed") break;
+        try {
+          const path = operation.kind === "sale" ? base + "/sales" : base + "/stock/movements";
+          await apiRequest(path, token, {
+            method: "POST",
+            body: JSON.stringify(operation.payload),
+          });
+          await removeOfflineOperation(operation.id);
+          synchronizedAny = true;
+          setPendingOperations(await listOfflineOperations(vendor.id));
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.status === 0) {
+            setOffline(true);
+            break;
+          }
+          const message = reason instanceof Error ? reason.message : "La synchronisation a échoué.";
+          await failOfflineOperation(operation.id, message);
+          setPendingOperations(await listOfflineOperations(vendor.id));
+          setError("Une opération hors connexion nécessite une vérification : " + message);
+          break;
+        }
+      }
+      if (synchronizedAny) await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "La file de synchronisation est inaccessible.");
+    } finally {
+      syncingRef.current = false;
+      setSyncing(false);
+    }
+  }, [base, refresh, token, vendor.id]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setOffline(false);
+      void syncQueue();
+      void refresh();
+    };
+    const handleOffline = () => setOffline(true);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) void syncQueue();
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [refresh, syncQueue]);
 
   const filteredProducts = useMemo(
     () => products.filter((product) => (product.name + " " + (product.sku ?? "") + " " + (product.category ?? "")).toLowerCase().includes(search.toLowerCase())),
@@ -122,6 +295,61 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     const value = (key: string) => String(data.get(key) ?? "").trim();
 
     try {
+      if (modal === "sale" || modal === "stock") {
+        const idempotencyKey = operationKey || crypto.randomUUID();
+        let kind: OfflineOperation["kind"];
+        let payload: OfflineSalePayload | OfflineStockPayload;
+
+        if (modal === "sale") {
+          const productId = Number(value("product_id"));
+          const quantity = Number(value("quantity"));
+          const product = products.find((item) => item.id === productId);
+          const available = projected.stock.find((item) => item.product_id === productId)?.quantity ?? 0;
+          if (!product) throw new Error("Le produit sélectionné n'est pas disponible dans le catalogue local.");
+          if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("La quantité doit être positive.");
+          if (quantity > available) throw new Error("Stock local insuffisant : " + available + " " + product.unit + " disponible(s).");
+          kind = "sale";
+          payload = {
+            items: [{ product_id: productId, quantity, unit_price: Number(product.price) }],
+            payment_method: value("payment_method") as OfflineSalePayload["payment_method"],
+            sold_at: new Date().toISOString(),
+            idempotency_key: idempotencyKey,
+          };
+        } else {
+          const productId = Number(value("product_id"));
+          const quantity = Number(value("quantity"));
+          const movementType = value("movement_type") as OfflineStockPayload["movement_type"];
+          const available = projected.stock.find((item) => item.product_id === productId)?.quantity ?? 0;
+          const product = products.find((item) => item.id === productId);
+          if (!product) throw new Error("Le produit sélectionné n'est pas disponible dans le catalogue local.");
+          if (!Number.isFinite(quantity) || quantity === 0) throw new Error("La quantité doit être différente de zéro.");
+          if (movementType === "receipt" && quantity < 0) throw new Error("Une entrée de stock doit être positive.");
+          if (movementType === "adjustment" && available + quantity < 0) throw new Error("Cet ajustement ferait passer le stock sous zéro.");
+          kind = "stock";
+          payload = {
+            product_id: productId,
+            movement_type: movementType,
+            quantity,
+            reason: value("reason") || null,
+            idempotency_key: idempotencyKey,
+          };
+        }
+
+        await enqueueOfflineOperation({
+          id: idempotencyKey,
+          vendorId: vendor.id,
+          kind,
+          payload,
+          createdAt: new Date().toISOString(),
+          status: "pending",
+        });
+        setPendingOperations(await listOfflineOperations(vendor.id));
+        setModal(null);
+        setEditingProduct(null);
+        await syncQueue();
+        return;
+      }
+
       if (modal === "product") {
         const payload = {
           name: value("name"),
@@ -204,6 +432,13 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     }
   }
 
+  async function retrySynchronization() {
+    await retryOfflineOperations(vendor.id);
+    setPendingOperations(await listOfflineOperations(vendor.id));
+    setError("");
+    await syncQueue();
+  }
+
   async function archiveProduct(product: Product) {
     if (!window.confirm("Archiver « " + product.name + " » ?")) return;
     try {
@@ -238,10 +473,15 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       <main className="seller-main">
         <header className="seller-topbar">
           <div><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
-          <div className="seller-top-actions"><span className="seller-live"><i /> API connectée</span><button className="seller-icon-button" onClick={() => void refresh()} title="Actualiser"><RefreshCw size={17} /></button></div>
+          <div className="seller-top-actions"><span className="seller-live"><i className={offline ? "offline" : pendingOperations.length ? "pending" : ""} /> {offline ? "Hors connexion" : syncing ? "Synchronisation…" : pendingOperations.length ? "En attente de synchronisation" : "Synchronisé"}</span><button className="seller-icon-button" onClick={() => { void refresh(); void syncQueue(); }} title="Actualiser et synchroniser"><RefreshCw size={17} /></button></div>
         </header>
 
         <div className="seller-content">
+          {(offline || pendingOperations.length > 0 || syncing) && <div className={offline ? "seller-offline-banner is-offline" : "seller-offline-banner"} role="status">
+            <div><strong>{offline ? "Mode hors connexion" : syncing ? "Synchronisation en cours" : "Opérations à synchroniser"}</strong><span>{pendingOperations.length} opération(s) conservée(s) sur cet appareil. Les ventes et les mouvements seront envoyés automatiquement dès que le réseau sera rétabli.</span></div>
+            {pendingOperations.some((operation) => operation.status === "failed") && <button className="seller-secondary" onClick={() => void retrySynchronization()}>Réessayer</button>}
+            {!offline && pendingOperations.length > 0 && !syncing && <button className="seller-secondary" onClick={() => void syncQueue()}>Synchroniser</button>}
+          </div>}
           <div className="seller-page-heading">
             <div><span className="seller-eyebrow">VOTRE ACTIVITÉ COMMERCIALE</span><h1>{view === "overview" ? "Bonjour " + user.name.split(" ")[0] : title}</h1><p>{view === "overview" ? "Retrouvez les chiffres et les opérations de votre commerce." : "Données enregistrées pour " + vendor.business_name + "."}</p></div>
             <div className="seller-heading-actions">
@@ -257,6 +497,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           {loading && <div className="seller-loading"><span className="seller-spinner" /> Chargement de vos données…</div>}
 
           {!loading && view === "overview" && dashboard && <>
+            {pendingOperations.length > 0 && <p className="seller-offline-note">Les indicateurs ci-dessous reflètent le dernier état serveur synchronisé. Les opérations locales en attente sont visibles dans l'historique et prises en compte dans les quantités de stock affichées.</p>}
             <div className="seller-metrics-grid">
               <Metric label="Chiffre d'affaires" value={currency(dashboard.revenue)} note={dashboard.sales_count + " vente(s) aujourd'hui"} icon={CircleDollarSign} />
               <Metric label="Panier moyen" value={currency(dashboard.average_basket)} note="sur les ventes du jour" icon={ShoppingCart} tone="blue" />
@@ -266,11 +507,11 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             <div className="seller-dashboard-grid">
               <section className="seller-panel">
                 <div className="seller-panel-heading"><div><h2>Dernières ventes</h2><p>Transactions enregistrées sur votre compte</p></div><button onClick={() => setView("sales")}>Tout voir <ArrowUpRight size={14} /></button></div>
-                {sales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>PAIEMENT</th><th>MONTANT</th></tr></thead><tbody>{sales.slice(0, 6).map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente enregistrée" description="Enregistrez votre première vente pour commencer à suivre votre activité." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button>} />}
+                {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>PAIEMENT</th><th>MONTANT</th></tr></thead><tbody>{visibleSales.slice(0, 6).map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente enregistrée" description="Enregistrez votre première vente pour commencer à suivre votre activité." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button>} />}
               </section>
               <section className="seller-panel seller-alert-panel">
                 <div className="seller-panel-heading"><div><h2>À surveiller</h2><p>Produits au niveau d'alerte</p></div><Boxes size={17} /></div>
-                {stock.filter((item) => item.is_low).length ? stock.filter((item) => item.is_low).slice(0, 6).map((item) => <div className="seller-low-stock" key={item.product_id}><div><strong>{item.name}</strong><small>{item.quantity} {item.unit} · seuil {item.alert_threshold}</small></div><span>Faible</span></div>) : <Empty title="Aucune alerte de stock" description="Vos niveaux de stock sont au-dessus des seuils définis." />}
+                {projected.projected.stock.filter((item) => item.is_low).length ? projected.projected.stock.filter((item) => item.is_low).slice(0, 6).map((item) => <div className="seller-low-stock" key={item.product_id}><div><strong>{item.name}</strong><small>{item.quantity} {item.unit} · seuil {item.alert_threshold}</small></div><span>Faible</span></div>) : <Empty title="Aucune alerte de stock" description="Vos niveaux de stock sont au-dessus des seuils définis." />}
               </section>
             </div>
             <section className="seller-insight-row"><div><Activity size={19} /><span><strong>Suivi des pertes et des frais</strong><small>Les pertes, le coût des marchandises et les dépenses sont déduits séparément du résultat estimé.</small></span></div><button onClick={() => setView("profitability")}>Voir la rentabilité <ArrowUpRight size={14} /></button></section>
@@ -278,18 +519,18 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
           {!loading && view === "products" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Catalogue produits</h2><p>{products.length} produit(s) actif(s)</p></div><label className="seller-search"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Rechercher un produit…" /></label></div>
-            {filteredProducts.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>CATÉGORIE</th><th>PRIX PUBLIC</th><th>COÛT D'ACHAT</th><th>STOCK</th><th>ACTIONS</th></tr></thead><tbody>{filteredProducts.map((product) => <tr key={product.id}><td><strong>{product.name}</strong><small>{product.sku || "Sans référence"}</small></td><td>{product.category || "—"}</td><td className="seller-amount">{currency(product.price)} / {product.unit}</td><td>{currency(product.cost_price)}</td><td><span className={product.stock_quantity <= product.alert_threshold ? "seller-stock-badge low" : "seller-stock-badge"}>{product.stock_quantity} {product.unit}</span></td><td><button className="seller-table-action" onClick={() => openModal("product", product)}>Modifier</button><button className="seller-table-action danger" onClick={() => void archiveProduct(product)} title="Archiver">Archiver</button></td></tr>)}</tbody></table></div> : <Empty title="Votre catalogue est vide" description="Ajoutez vos produits, leurs prix, leurs coûts d'achat et vos quantités de départ." action={<button className="seller-primary" onClick={() => openModal("product")}><Plus size={15} /> Ajouter un produit</button>} />}
+            {filteredProducts.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>CATÉGORIE</th><th>PRIX PUBLIC</th><th>COÛT D'ACHAT</th><th>STOCK</th><th>ACTIONS</th></tr></thead><tbody>{filteredProducts.map((product) => <tr key={product.id}><td><strong>{product.name}</strong><small>{product.sku || "Sans référence"}</small></td><td>{product.category || "—"}</td><td className="seller-amount">{currency(product.price)} / {product.unit}</td><td>{currency(product.cost_price)}</td><td><span className={projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity <= product.alert_threshold ? "seller-stock-badge low" : "seller-stock-badge"}>{projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity} {product.unit}</span></td><td><button className="seller-table-action" onClick={() => openModal("product", product)}>Modifier</button><button className="seller-table-action danger" onClick={() => void archiveProduct(product)} title="Archiver">Archiver</button></td></tr>)}</tbody></table></div> : <Empty title="Votre catalogue est vide" description="Ajoutez vos produits, leurs prix, leurs coûts d'achat et vos quantités de départ." action={<button className="seller-primary" onClick={() => openModal("product")}><Plus size={15} /> Ajouter un produit</button>} />}
           </section>}
 
           {!loading && view === "stock" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>État des stocks</h2><p>Quantités et seuils d'alerte enregistrés</p></div><button className="seller-secondary" onClick={() => openModal("stock")}><Plus size={15} /> Mouvement</button></div>
-            {stock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th></tr></thead><tbody>{stock.map((item) => <tr key={item.product_id}><td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td><td className="seller-amount">{item.quantity} {item.unit}</td><td>{item.alert_threshold} {item.unit}</td><td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td></tr>)}</tbody></table></div> : <Empty title="Aucun stock à suivre" description="Créez un produit avec un stock initial pour démarrer." />}
+            {projected.stock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th></tr></thead><tbody>{projected.stock.map((item) => <tr key={item.product_id}><td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td><td className="seller-amount">{item.quantity} {item.unit}</td><td>{item.alert_threshold} {item.unit}</td><td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td></tr>)}</tbody></table></div> : <Empty title="Aucun stock à suivre" description="Créez un produit avec un stock initial pour démarrer." />}
             {movements.length > 0 && <div className="seller-stock-history"><h3>Historique des mouvements</h3><div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>MOUVEMENT</th><th>QUANTITÉ</th><th>MOTIF</th></tr></thead><tbody>{movements.slice(0, 20).map((movement) => <tr key={movement.id}><td>{formatDate(movement.occurred_at)}</td><td>{movement.product?.name || "Produit"}</td><td>{movement.movement_type}</td><td className={movement.quantity < 0 ? "seller-negative" : "seller-amount"}>{movement.quantity > 0 ? "+" : ""}{movement.quantity}</td><td>{movement.reason || "—"}</td></tr>)}</tbody></table></div></div>}
           </section>}
 
           {!loading && view === "sales" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions</p></div><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div>
-            {sales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{sales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
+            {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{visibleSales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
           </section>}
 
           {!loading && view === "losses" && <section className="seller-panel">
@@ -328,11 +569,11 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             <label className="seller-checkbox"><input type="checkbox" name="is_published" defaultChecked={editingProduct?.is_published ?? false} /> Publier ce produit dans la vitrine consommateur</label>
           </>}
 
-          {modal === "sale" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{products.filter((product) => product.stock_quantity > 0).map((product) => <option key={product.id} value={product.id}>{product.name} · {currency(product.price)} / {product.unit} · stock {product.stock_quantity}</option>)}</select></label><label>Quantité<input name="quantity" type="number" min="0.001" step="0.001" defaultValue="1" required /></label><label>Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte (saisie manuelle)</option><option value="transfer">Virement</option><option value="other">Autre</option></select></label><p className="seller-modal-note span-two">Le prix est repris du catalogue. Cette saisie enregistre un règlement déclaré par le vendeur ; aucun terminal bancaire n'est connecté.</p></div>}
+          {modal === "sale" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{products.filter((product) => projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity > 0).map((product) => <option key={product.id} value={product.id}>{product.name} · {currency(product.price)} / {product.unit} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity}</option>)}</select></label><label>Quantité<input name="quantity" type="number" min="0.001" step="0.001" defaultValue="1" required /></label><label>Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte (saisie manuelle)</option><option value="transfer">Virement</option><option value="other">Autre</option></select></label><p className="seller-modal-note span-two">Le prix est repris du catalogue. Cette saisie enregistre un règlement déclaré par le vendeur ; aucun terminal bancaire n'est connecté.</p></div>}
 
-          {modal === "stock" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {product.stock_quantity} {product.unit}</option>)}</select></label><label>Type de mouvement<select name="movement_type"><option value="receipt">Entrée de stock</option><option value="adjustment">Ajustement (+ ou −)</option></select></label><label>Quantité<input name="quantity" type="number" step="0.001" defaultValue="1" required /></label><label className="span-two">Motif<input name="reason" placeholder="Réapprovisionnement, correction…" maxLength={120} /></label><p className="seller-modal-note span-two">Une sortie ne peut pas faire passer le stock sous zéro. Les mouvements restent historisés.</p></div>}
+          {modal === "stock" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{projected.products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity} {product.unit}</option>)}</select></label><label>Type de mouvement<select name="movement_type"><option value="receipt">Entrée de stock</option><option value="adjustment">Ajustement (+ ou −)</option></select></label><label>Quantité<input name="quantity" type="number" step="0.001" defaultValue="1" required /></label><label className="span-two">Motif<input name="reason" placeholder="Réapprovisionnement, correction…" maxLength={120} /></label><p className="seller-modal-note span-two">Une sortie ne peut pas faire passer le stock sous zéro. Les mouvements restent historisés.</p></div>}
 
-          {modal === "loss" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {product.stock_quantity} {product.unit}</option>)}</select></label><label>Motif<select name="loss_type"><option value="unsold">Invendu</option><option value="spoiled">Périmé / détérioré</option><option value="damaged">Abîmé</option><option value="other">Autre</option></select></label><label>Quantité<input name="quantity" type="number" min="0.001" step="0.001" defaultValue="1" required /></label><label className="span-two">Coût d'achat unitaire (€)<input name="unit_cost" type="number" min="0" step="0.01" placeholder="Vide = coût d'achat du produit" /></label><label className="span-two">Commentaire<input name="notes" maxLength={2000} placeholder="Détail facultatif" /></label></div>}
+          {modal === "loss" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{projected.products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity} {product.unit}</option>)}</select></label><label>Motif<select name="loss_type"><option value="unsold">Invendu</option><option value="spoiled">Périmé / détérioré</option><option value="damaged">Abîmé</option><option value="other">Autre</option></select></label><label>Quantité<input name="quantity" type="number" min="0.001" step="0.001" defaultValue="1" required /></label><label className="span-two">Coût d'achat unitaire (€)<input name="unit_cost" type="number" min="0" step="0.01" placeholder="Vide = coût d'achat du produit" /></label><label className="span-two">Commentaire<input name="notes" maxLength={2000} placeholder="Détail facultatif" /></label></div>}
 
           {modal === "expense" && <div className="seller-form-grid"><label>Catégorie<select name="category"><option>Emplacement</option><option>Transport</option><option>Approvisionnement</option><option>Matériel</option><option>Énergie</option><option>Autre</option></select></label><label>Date<input name="spent_on" type="date" defaultValue={localDate()} required /></label><label className="span-two">Libellé<input name="label" placeholder="Ex. droit de place du marché" required maxLength={160} /></label><label className="span-two">Montant (€)<input name="amount" type="number" min="0.01" step="0.01" required /></label></div>}
 

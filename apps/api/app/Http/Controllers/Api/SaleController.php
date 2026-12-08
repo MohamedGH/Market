@@ -7,6 +7,7 @@ use App\Models\Sale;
 use App\Models\StockItem;
 use App\Models\StockMovement;
 use App\Models\Vendor;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -33,10 +34,12 @@ class SaleController extends VendorController
             'items' => ['required', 'array', 'min:1', 'max:100'],
             'items.*.product_id' => ['required', 'integer'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'items.*.unit_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'discount_total' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['required', 'in:cash,card,transfer,other'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'idempotency_key' => ['required', 'uuid'],
+            'sold_at' => ['nullable', 'date'],
         ]);
 
         $existing = $vendor->sales()->where('idempotency_key', $data['idempotency_key'])->with('items')->first();
@@ -68,7 +71,9 @@ class SaleController extends VendorController
                 $preparedItems[] = [
                     'product' => $product,
                     'quantity' => $quantity,
-                    'unit_price' => (float) $product->price,
+                    // Offline sales carry the price observed by the seller at checkout time.
+                    // Online clients may omit it and keep using the authoritative catalog price.
+                    'unit_price' => isset($line['unit_price']) ? (float) $line['unit_price'] : (float) $product->price,
                     'cost_price' => (float) $product->cost_price,
                     'line_total' => $lineTotal,
                 ];
@@ -92,7 +97,7 @@ class SaleController extends VendorController
                 'total' => round($subtotal - $discount, 2),
                 'payment_method' => $data['payment_method'],
                 'payment_status' => 'paid',
-                'sold_at' => now(),
+                'sold_at' => isset($data['sold_at']) ? Carbon::parse($data['sold_at']) : now(),
             ]);
 
             foreach ($preparedItems as $line) {
