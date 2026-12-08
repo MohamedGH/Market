@@ -69,6 +69,7 @@ class SaleController extends VendorController
                     'product' => $product,
                     'quantity' => $quantity,
                     'unit_price' => (float) $product->price,
+                    'cost_price' => (float) $product->cost_price,
                     'line_total' => $lineTotal,
                 ];
             }
@@ -117,6 +118,7 @@ class SaleController extends VendorController
                     'label' => $product->name,
                     'quantity' => $line['quantity'],
                     'unit_price' => $line['unit_price'],
+                    'cost_price' => $line['cost_price'],
                     'line_total' => $line['line_total'],
                 ]);
 

@@ -21,10 +21,9 @@ class DashboardController extends VendorController
 
         $costOfGoods = (float) DB::table('sale_items')
             ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-            ->join('products', 'products.id', '=', 'sale_items.product_id')
             ->where('sales.vendor_id', $vendor->id)
             ->whereDate('sales.sold_at', $today)
-            ->sum(DB::raw('sale_items.quantity * products.cost_price'));
+            ->sum(DB::raw('sale_items.quantity * sale_items.cost_price'));
 
         $lossesCost = (float) $vendor->losses()
             ->whereDate('occurred_at', $today)

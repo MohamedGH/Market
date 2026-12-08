@@ -1,18 +1,19 @@
 # Feuille de route
 
-## Socle initial — livré dans le dépôt
+## Socle et espace vendeur — première tranche livrée
 - [x] Initialiser le monorepo et la documentation produit.
-- [x] Créer un tableau de bord React interactif avec données de démonstration.
-- [x] Poser le squelette Laravel 13, une migration centrale et un endpoint de santé.
-- [x] Ajouter les services de développement Docker et la CI de base.
-
-## MVP vendeur
-- [ ] Authentification, profils et permissions par vendeur.
-- [ ] Catalogue produits, variantes, prix et unités.
-- [ ] Stocks, inventaires et mouvements traçables.
-- [ ] Caisse, ventes, tickets et clôtures de journée.
-- [ ] Frais, pertes, invendus et rentabilité par marché.
+- [x] API Laravel 13, PostgreSQL, migrations et CI.
+- [x] Authentification Sanctum : inscription, connexion, profil courant, révocation.
+- [x] Isolation des ressources par propriétaire vendeur.
+- [x] CRUD catalogue : prix public, coût d'achat, unité et publication.
+- [x] Stocks, seuils, mouvements et historique.
+- [x] Caisse : ventes, prix du catalogue, remise, moyen de paiement déclaré.
+- [x] Déclarations de pertes et d'invendus avec sortie de stock.
+- [x] Saisie des frais professionnels.
+- [x] Indicateurs du jour et résultat opérationnel estimé.
+- [x] Tests API d'inscription, autorisations, opérations de vente et idempotence.
 - [ ] Mode hors connexion avec file locale idempotente et reprise de synchronisation.
+- [ ] Tickets, annulations, remboursements et clôtures de caisse.
 
 ## Marketplace consommateur
 - [ ] Annuaire public des marchés et vendeurs.

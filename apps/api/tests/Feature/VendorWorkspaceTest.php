@@ -100,6 +100,10 @@ class VendorWorkspaceTest extends TestCase
             'idempotency_key' => (string) Str::uuid(),
         ])->assertCreated()->assertJsonPath('data.unit_cost', '1.20');
 
+        $this->withHeaders($headers)->patchJson('/api/vendor/'.$account['vendor_id'].'/products/'.$productId, [
+            'cost_price' => 3.00,
+        ])->assertOk();
+
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', [
             'category' => 'Emplacement',
             'label' => 'Droit de place',
