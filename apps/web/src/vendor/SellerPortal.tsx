@@ -390,30 +390,6 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         }
       }
 
-      if (modal === "sale") {
-        await apiRequest(base + "/sales", token, {
-          method: "POST",
-          body: JSON.stringify({
-            items: [{ product_id: Number(value("product_id")), quantity: Number(value("quantity")) }],
-            payment_method: value("payment_method"),
-            idempotency_key: operationKey,
-          }),
-        });
-      }
-
-      if (modal === "stock") {
-        await apiRequest(base + "/stock/movements", token, {
-          method: "POST",
-          body: JSON.stringify({
-            product_id: Number(value("product_id")),
-            movement_type: value("movement_type"),
-            quantity: Number(value("quantity")),
-            reason: value("reason") || null,
-            idempotency_key: operationKey,
-          }),
-        });
-      }
-
       if (modal === "loss") {
         await apiRequest(base + "/losses", token, {
           method: "POST",
