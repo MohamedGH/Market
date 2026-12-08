@@ -336,6 +336,75 @@ class VendorWorkspaceTest extends TestCase
         });
     }
 
+    public function test_terminal_payment_starts_on_connected_reader_without_creating_a_paid_sale_early(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+
+        $vendor = \App\Models\Vendor::query()->findOrFail($account['vendor_id']);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_terminal_test',
+            'stripe_terminal_reader_id' => 'tmr_market_terminal_test',
+            'stripe_charges_enabled' => true,
+        ]);
+
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Fraises',
+            'price' => 4.00,
+            'cost_price' => 1.50,
+            'unit' => 'barquette',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+
+        Http::fake([
+            'https://api.stripe.com/v1/payment_intents' => Http::response([
+                'id' => 'pi_market_terminal_test',
+                'status' => 'requires_payment_method',
+            ], 200),
+            'https://api.stripe.com/v1/terminal/readers/tmr_market_terminal_test/process_payment_intent' => Http::response([
+                'id' => 'tmr_market_terminal_test',
+                'action' => [
+                    'type' => 'process_payment_intent',
+                    'status' => 'in_progress',
+                    'process_payment_intent' => ['payment_intent' => 'pi_market_terminal_test'],
+                ],
+            ], 200),
+        ]);
+
+        $key = (string) Str::uuid();
+        $payload = [
+            'items' => [['product_id' => $product['id'], 'quantity' => 2]],
+            'discount_total' => 0,
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'in_progress')
+            ->assertJsonPath('data.total', 8);
+
+        // Reusing the cashier key returns the existing reader session without a second charge.
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.id', 1);
+
+        Http::assertSentCount(2);
+        Http::assertSent(function ($request): bool {
+            return $request->url() === 'https://api.stripe.com/v1/payment_intents'
+                && $request->hasHeader('Stripe-Account', 'acct_market_terminal_test')
+                && str_contains($request->body(), 'amount=800')
+                && str_contains($request->body(), 'capture_method=manual')
+                && str_contains($request->body(), 'card_present');
+        });
+
+        $this->assertDatabaseCount('terminal_payment_sessions', 1);
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 5]);
+    }
+
     public function test_terminal_payment_requires_a_stripe_connected_reader(): void
     {
         $account = $this->registerVendor();
