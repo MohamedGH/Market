@@ -12,6 +12,9 @@ class Vendor extends Model
     protected $fillable = [
         'owner_user_id', 'business_name', 'slug', 'business_type',
         'description', 'status', 'city', 'postal_code',
+        'stripe_account_id', 'stripe_charges_enabled', 'stripe_payouts_enabled',
+        'stripe_details_submitted', 'stripe_terminal_location_id',
+        'stripe_terminal_reader_id', 'stripe_terminal_reader_label',
     ];
 
     public function owner(): BelongsTo
@@ -49,5 +52,10 @@ class Vendor extends Model
     public function stockMovements(): HasMany
     {
         return $this->hasMany(StockMovement::class);
+    }
+
+    public function terminalPaymentSessions(): HasMany
+    {
+        return $this->hasMany(TerminalPaymentSession::class);
     }
 }

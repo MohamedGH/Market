@@ -7,6 +7,9 @@ use App\Http\Controllers\Api\LossController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\SaleController;
 use App\Http\Controllers\Api\StockController;
+use App\Http\Controllers\Api\StripeConnectController;
+use App\Http\Controllers\Api\StripeWebhookController;
+use App\Http\Controllers\Api\TerminalPaymentController;
 use App\Models\Market;
 use Illuminate\Support\Facades\Route;
 
@@ -28,6 +31,8 @@ Route::get('/markets', function () {
     ]);
 });
 
+Route::post('/webhooks/stripe', StripeWebhookController::class)->name('webhooks.stripe');
+
 Route::prefix('auth')->group(function (): void {
     Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
@@ -38,6 +43,14 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/auth/logout', [AuthController::class, 'logout']);
 
     Route::prefix('vendor/{vendor}')->group(function (): void {
+        Route::get('/payments/stripe/status', [StripeConnectController::class, 'status']);
+        Route::post('/payments/stripe/onboarding', [StripeConnectController::class, 'onboarding']);
+        Route::post('/payments/terminal/location', [StripeConnectController::class, 'createLocation']);
+        Route::post('/payments/terminal/readers', [StripeConnectController::class, 'registerReader']);
+        Route::post('/payments/terminal/sessions', [TerminalPaymentController::class, 'create']);
+        Route::get('/payments/terminal/sessions/{session}', [TerminalPaymentController::class, 'show']);
+        Route::post('/payments/terminal/sessions/{session}/retry', [TerminalPaymentController::class, 'retry']);
+
         Route::get('/dashboard', [DashboardController::class, 'show']);
 
         Route::get('/products', [ProductController::class, 'index']);

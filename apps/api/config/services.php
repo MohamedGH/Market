@@ -1,5 +1,9 @@
 <?php
 
 return [
-    // Renseigner ici les identifiants des services externes via l'environnement.
+    'stripe' => [
+        'secret' => env('STRIPE_SECRET_KEY'),
+        'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
+        'frontend_url' => env('STRIPE_FRONTEND_URL', 'http://localhost:5173'),
+    ],
 ];
