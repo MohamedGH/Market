@@ -49,7 +49,7 @@ class TerminalPaymentController extends VendorController
             ->where('idempotency_key', $data['idempotency_key'])
             ->first();
 
-        if ($existing) {
+        if ($existing && $existing->stripe_payment_intent_id) {
             if ($existing->status === 'failed') {
                 return response()->json(['data' => $this->payments->retry($existing)]);
             }
@@ -121,15 +121,30 @@ class TerminalPaymentController extends VendorController
             ]);
         }
 
-        $session = $vendor->terminalPaymentSessions()->create([
-            'idempotency_key' => $data['idempotency_key'],
-            'items' => $snapshotItems,
-            'subtotal' => $subtotal,
-            'discount_total' => $discount,
-            'total' => $total,
-            'currency' => 'eur',
-            'status' => 'creating',
-        ]);
+        // Resume an interrupted session with its original server-side cart snapshot.
+        // Reusing the same key must never create a new charge.
+        if ($existing) {
+            $snapshotItems = $existing->items;
+            $subtotal = (float) $existing->subtotal;
+            $discount = (float) $existing->discount_total;
+            $total = (float) $existing->total;
+            $session = $existing;
+            $session->update([
+                'status' => 'creating',
+                'failure_code' => null,
+                'failure_message' => null,
+            ]);
+        } else {
+            $session = $vendor->terminalPaymentSessions()->create([
+                'idempotency_key' => $data['idempotency_key'],
+                'items' => $snapshotItems,
+                'subtotal' => $subtotal,
+                'discount_total' => $discount,
+                'total' => $total,
+                'currency' => 'eur',
+                'status' => 'creating',
+            ]);
+        }
 
         try {
             $intent = $this->stripe->request('POST', '/v1/payment_intents', [
