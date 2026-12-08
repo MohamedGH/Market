@@ -45,6 +45,23 @@ L'endpoint webhook vérifie la signature HMAC Stripe à partir du corps HTTP bru
 
 **Prérequis de mise en service :** activer Connect et Terminal sur le compte de plateforme, configurer `STRIPE_SECRET_KEY` et `STRIPE_WEBHOOK_SECRET` dans le fichier d'environnement Laravel, terminer les vérifications Stripe pour chaque vendeur, configurer son emplacement et associer un lecteur compatible. En France, l'intégration server-driven doit utiliser un lecteur compatible tel que Stripe Reader S700. Le lecteur et le compte doivent être dans la même région prise en charge. La caisse par terminal nécessite Internet ; les paiements carte ne sont pas ajoutés à la file hors connexion.
 
+## Marketplace et paiements en ligne
+
+| Méthode | Route | Accès | Usage |
+|---|---|---|---|
+| GET | /api/marketplace/products | Public | Catalogue des produits publiés des vendeurs ayant activé Stripe |
+| POST | /api/marketplace/vendors/{vendor}/checkout | Public, limité en débit | Créer ou reprendre une commande et une session Checkout pour un seul vendeur |
+| GET | /api/marketplace/checkout/{session_id} | Public | Synchroniser le résultat de la session avec Stripe et retourner le reçu de commande |
+| GET | /api/vendor/{vendor}/online-orders | Sanctum + propriétaire vendeur | Lister les commandes en ligne et les informations fournies par les clients |
+
+La création de commande exige customer_name, customer_email, items[] (product_id, quantity) et idempotency_key UUID. Le prix et le coût sont relus dans le catalogue et enregistrés en instantané. Le navigateur ne peut pas imposer de prix. Les quantités décimales sont possibles pour les produits vendus au poids/volume ; les montants Stripe sont calculés en centimes.
+
+Checkout utilise un modèle Connect destination charge : transfer_data[destination] pointe vers le compte Express du vendeur et application_fee_amount applique, facultativement, la commission configurée. Chaque session concerne un vendeur ; un panier multi-vendeurs requiert donc une session par vendeur.
+
+Les commandes en attente réservent temporairement les quantités jusqu'à expiration de la session (45 minutes). La vente et la déduction de stock sont déclenchées uniquement après confirmation du paiement par un webhook Stripe dont la signature est validée, ou par une synchronisation serveur depuis la page de retour. Si le stock disponible est devenu insuffisant, le serveur initie un remboursement Stripe avec annulation du transfert vendeur et restitution de la commission plateforme.
+
+Événements Checkout gérés : checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed et refund.updated. La configuration webhook comprend aussi account.updated ainsi que les événements Terminal listés dans la section précédente.
+
 ## Idempotence et synchronisation différée
 
 - Chaque vente exige une `idempotency_key` UUID. Une répétition de la même clé renvoie la vente déjà créée sans déduire le stock une seconde fois.

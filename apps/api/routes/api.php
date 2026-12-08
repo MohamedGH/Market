@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\ExpenseController;
 use App\Http\Controllers\Api\LossController;
+use App\Http\Controllers\Api\MarketplaceController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\SaleController;
 use App\Http\Controllers\Api\StockController;
@@ -20,6 +21,10 @@ Route::get('/health', function () {
         'timestamp' => now()->toISOString(),
     ]);
 });
+
+Route::get('/marketplace/products', [MarketplaceController::class, 'products']);
+Route::post('/marketplace/vendors/{vendor}/checkout', [MarketplaceController::class, 'checkout'])->middleware('throttle:10,1');
+Route::get('/marketplace/checkout/{sessionId}', [MarketplaceController::class, 'checkoutStatus'])->where('sessionId', 'cs_[A-Za-z0-9_]+');
 
 Route::get('/markets', function () {
     return response()->json([
@@ -43,6 +48,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/auth/logout', [AuthController::class, 'logout']);
 
     Route::prefix('vendor/{vendor}')->group(function (): void {
+        Route::get('/online-orders', [MarketplaceController::class, 'vendorOrders']);
         Route::get('/payments/stripe/status', [StripeConnectController::class, 'status']);
         Route::post('/payments/stripe/onboarding', [StripeConnectController::class, 'onboarding']);
         Route::post('/payments/terminal/location', [StripeConnectController::class, 'createLocation']);

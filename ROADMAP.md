@@ -23,11 +23,15 @@
 - [ ] Résolution avancée des conflits multi-appareils et synchronisation des modifications de catalogue.
 
 ## Marketplace consommateur
+- [x] Boutique publique /shop et catalogue des produits publiés des vendeurs éligibles à Stripe.
+- [x] Panier et commandes séparés par vendeur avec calcul serveur des prix et gestion des quantités au poids.
+- [x] Stripe Checkout hébergé et Stripe Connect Express avec transfert au vendeur et commission plateforme configurable.
+- [x] Réservation temporaire des stocks, webhook signé, confirmation de vente idempotente et remboursement en cas de conflit de stock.
+- [x] Suivi des commandes marketplace dans l'espace vendeur.
 - [ ] Annuaire public des marchés et vendeurs.
 - [ ] Recherche géographique et filtres.
 - [ ] Profils vendeurs, favoris et calendrier de présence.
-- [ ] Panier, commandes et retrait sur marché.
-- [ ] Paiement via un prestataire compatible marketplace.
+- [ ] Retrait sur marché, choix du créneau et notifications de préparation.
 
 ## Organisateurs et administration
 - [ ] Candidatures, documents, stands et affectations.

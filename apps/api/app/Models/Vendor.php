@@ -39,6 +39,11 @@ class Vendor extends Model
         return $this->hasMany(Sale::class);
     }
 
+    public function onlineOrders(): HasMany
+    {
+        return $this->hasMany(OnlineOrder::class);
+    }
+
     public function losses(): HasMany
     {
         return $this->hasMany(Loss::class);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign,
-  LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart,
+  LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart, ShoppingBag,
   Store, TrendingDown, TrendingUp, X, CreditCard,
 } from "lucide-react";
 import { ApiError, apiRequest } from "../lib/api";
@@ -23,6 +23,7 @@ type StockMovement = { id: number | string; product_id: number; movement_type: s
 type Stock = { product_id: number; name: string; sku: string | null; unit: string; quantity: number; alert_threshold: number; is_low: boolean };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
 type Sale = { id: number | string; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[]; pending?: boolean; syncError?: string };
+type OnlineOrder = { id: number; reference: string; status: string; customer_name: string; customer_email: string; total: number; currency: string; created_at: string; paid_at: string | null; items: Array<{ label: string; unit: string; quantity: number; unit_price: number; line_total: number }> };
 type Loss = { id: number | string; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string }; pending?: boolean; syncError?: string };
 type Expense = { id: number | string; category: string; label: string; amount: number; spent_on: string; pending?: boolean; syncError?: string };
 type SaleCartLine = { productId: number; quantity: number };
@@ -41,7 +42,7 @@ type Dashboard = {
   date: string; revenue: number; sales_count: number; average_basket: number; cost_of_goods: number;
   losses_cost: number; expenses: number; estimated_result: number; low_stock_count: number; active_products_count: number;
 };
-type View = "overview" | "products" | "stock" | "sales" | "losses" | "expenses" | "profitability" | "payments";
+type View = "overview" | "products" | "stock" | "sales" | "orders" | "losses" | "expenses" | "profitability" | "payments";
 type Modal = "product" | "sale" | "stock" | "loss" | "expense" | null;
 
 const currency = (value: number | string) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(Number(value) || 0);
@@ -57,6 +58,7 @@ const nav: { id: View; label: string; icon: typeof Store }[] = [
   { id: "products", label: "Produits", icon: Package },
   { id: "stock", label: "Stocks", icon: Boxes },
   { id: "sales", label: "Ventes & caisse", icon: ShoppingCart },
+  { id: "orders", label: "Commandes en ligne", icon: ShoppingBag },
   { id: "losses", label: "Pertes & invendus", icon: TrendingDown },
   { id: "expenses", label: "Dépenses", icon: Receipt },
   { id: "profitability", label: "Rentabilité", icon: ChartNoAxesCombined },
@@ -79,6 +81,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [stock, setStock] = useState<Stock[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
+  const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
   const [losses, setLosses] = useState<Loss[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
@@ -104,11 +107,12 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     setLoading(true);
     setError("");
     try {
-      const [productResult, stockResult, movementResult, salesResult, lossResult, expenseResult, dashboardResult] = await Promise.all([
+      const [productResult, stockResult, movementResult, salesResult, ordersResult, lossResult, expenseResult, dashboardResult] = await Promise.all([
         apiRequest<{ data: Product[] }>(base + "/products", token),
         apiRequest<{ data: Stock[] }>(base + "/stock", token),
         apiRequest<{ data: StockMovement[] }>(base + "/stock/movements", token),
         apiRequest<{ data: Sale[] }>(base + "/sales", token),
+        apiRequest<{ data: OnlineOrder[] }>(base + "/online-orders", token),
         apiRequest<{ data: Loss[] }>(base + "/losses", token),
         apiRequest<{ data: Expense[] }>(base + "/expenses", token),
         apiRequest<Dashboard>(base + "/dashboard", token),
@@ -117,6 +121,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       setStock(stockResult.data);
       setMovements(movementResult.data);
       setSales(salesResult.data);
+      setOnlineOrders(ordersResult.data);
       setLosses(lossResult.data);
       setExpenses(expenseResult.data);
       setDashboard(dashboardResult);
@@ -750,6 +755,12 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           {!loading && view === "sales" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions, y compris les ventes locales en attente</p></div><div className="seller-heading-actions"><button className="seller-secondary" onClick={exportSalesCsv}><Receipt size={14} /> Exporter CSV</button><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div></div>
             {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{visibleSales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method === "card" ? "Carte Stripe" : sale.payment_method === "cash" ? "Espèces" : sale.payment_method === "transfer" ? "Virement" : "Autre"}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
+          </section>}
+
+
+          {!loading && view === "orders" && <section className="seller-panel">
+            <div className="seller-panel-heading"><div><h2>Commandes de la marketplace</h2><p>Commandes en ligne reçues par votre commerce. Le stock est débité uniquement après confirmation du paiement.</p></div><button className="seller-secondary" onClick={() => void refresh()}><RefreshCw size={14} /> Actualiser</button></div>
+            {onlineOrders.length ? <div className="seller-table-wrap"><table><thead><tr><th>COMMANDE</th><th>CLIENT</th><th>ARTICLES</th><th>STATUT</th><th>TOTAL</th></tr></thead><tbody>{onlineOrders.map((order) => <tr key={order.id}><td className="seller-code">{order.reference.slice(0, 8).toUpperCase()}<small>{formatDate(order.created_at)}</small></td><td><strong>{order.customer_name}</strong><small>{order.customer_email}</small></td><td>{order.items.map((item) => item.label + " × " + item.quantity + " " + item.unit).join(", ")}</td><td><span className={order.status === "paid" ? "seller-stock-badge" : "seller-stock-badge low"}>{order.status === "paid" ? "Payée" : order.status === "pending" ? "En attente de paiement" : order.status === "refund_pending" ? "Remboursement en cours" : order.status === "refunded" ? "Remboursée" : order.status === "refund_required" ? "Remboursement à vérifier" : order.status === "expired" ? "Expirée" : "Échec"}</span></td><td className="seller-amount">{currency(order.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune commande en ligne" description="Les commandes réglées depuis la boutique Market apparaîtront ici après confirmation de Stripe." />}
           </section>}
 
           {!loading && view === "losses" && <section className="seller-panel">

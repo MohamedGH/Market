@@ -1,0 +1,439 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\OnlineOrder;
+use App\Models\User;
+use App\Models\Vendor;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class MarketplaceCheckoutTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function publishedSellerProduct(): array
+    {
+        $registration = $this->postJson('/api/auth/register', [
+            'name' => 'Camille Marchand',
+            'email' => 'camille-market@example.test',
+            'password' => 'market-connect-strong-password',
+            'password_confirmation' => 'market-connect-strong-password',
+            'business_name' => 'Les Jardins du Marché',
+            'city' => 'Lille',
+        ])->assertCreated();
+
+        $vendorId = $registration->json('vendors.0.id');
+        $vendor = Vendor::query()->findOrFail($vendorId);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_checkout_test',
+            'stripe_charges_enabled' => true,
+            'stripe_payouts_enabled' => true,
+        ]);
+
+        $headers = ['Authorization' => 'Bearer '.$registration->json('token')];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$vendorId.'/products', [
+            'name' => 'Pommes du verger',
+            'category' => 'Fruits',
+            'price' => 4.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+            'is_published' => true,
+        ])->assertCreated()->json('data');
+
+        return [
+            'vendor_id' => $vendorId,
+            'product_id' => $product['id'],
+        ];
+    }
+
+    private function fakeStripeCheckout(string $sessionId = 'cs_test_market_order'): void
+    {
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.platform_fee_percent' => 10,
+        ]);
+
+        Http::fake([
+            'https://api.stripe.com/v1/accounts/acct_market_checkout_test' => Http::response([
+                'id' => 'acct_market_checkout_test',
+                'charges_enabled' => true,
+                'payouts_enabled' => true,
+                'details_submitted' => true,
+            ], 200),
+            'https://api.stripe.com/v1/checkout/sessions' => Http::response([
+                'id' => $sessionId,
+                'object' => 'checkout.session',
+                'url' => 'https://checkout.stripe.test/session',
+                'status' => 'open',
+                'expires_at' => now()->addMinutes(45)->timestamp,
+            ], 200),
+        ]);
+    }
+
+    public function test_marketplace_only_lists_published_products_from_checkout_ready_sellers(): void
+    {
+        $seller = $this->publishedSellerProduct();
+
+        $this->getJson('/api/marketplace/products')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $seller['product_id'])
+            ->assertJsonPath('data.0.vendor.name', 'Les Jardins du Marché')
+            ->assertJsonPath('data.0.stock_quantity', 5);
+    }
+
+    public function test_checkout_uses_server_catalogue_prices_and_connect_destination_without_creating_a_sale_early(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout();
+        $key = (string) Str::uuid();
+
+        $response = $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [[
+                'product_id' => $seller['product_id'],
+                'quantity' => 2,
+                'unit_price' => 0.01,
+            ]],
+            'idempotency_key' => $key,
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('checkout_url', 'https://checkout.stripe.test/session')
+            ->assertJsonPath('total', 9);
+
+        $order = OnlineOrder::query()->firstOrFail();
+        $this->assertSame('pending', $order->status);
+        $this->assertSame('9.00', $order->total);
+        $this->assertSame('0.90', $order->platform_fee);
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $seller['product_id'], 'quantity' => 5]);
+
+        Http::assertSent(function ($request): bool {
+            return $request->url() === 'https://api.stripe.com/v1/checkout/sessions'
+                && str_contains($request->body(), 'transfer_data%5Bdestination%5D=acct_market_checkout_test')
+                && str_contains($request->body(), 'application_fee_amount%5D=90')
+                && str_contains($request->body(), 'unit_amount%5D=900')
+                && str_contains($request->body(), 'customer_email=alex%40example.test');
+        });
+    }
+
+    public function test_paid_checkout_is_fulfilled_once_when_the_buyer_returns_from_stripe(): void
+    {
+        $seller = $this->publishedSellerProduct();
+
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.platform_fee_percent' => 0,
+        ]);
+
+        Http::fake(function ($request) {
+            if ($request->url() === 'https://api.stripe.com/v1/accounts/acct_market_checkout_test') {
+                return Http::response([
+                    'id' => 'acct_market_checkout_test',
+                    'charges_enabled' => true,
+                    'payouts_enabled' => true,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/checkout/sessions' && $request->method() === 'POST') {
+                return Http::response([
+                    'id' => 'cs_test_market_paid',
+                    'url' => 'https://checkout.stripe.test/paid',
+                    'status' => 'open',
+                    'expires_at' => now()->addMinutes(30)->timestamp,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/checkout/sessions/cs_test_market_paid') {
+                $order = OnlineOrder::query()->where('stripe_checkout_session_id', 'cs_test_market_paid')->firstOrFail();
+
+                return Http::response([
+                    'id' => 'cs_test_market_paid',
+                    'status' => 'complete',
+                    'payment_status' => 'paid',
+                    'currency' => 'eur',
+                    'amount_total' => 900,
+                    'payment_intent' => 'pi_test_market_paid',
+                    'metadata' => [
+                        'market_order_id' => (string) $order->id,
+                        'vendor_id' => (string) $order->vendor_id,
+                    ],
+                ], 200);
+            }
+
+            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+        });
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $this->getJson('/api/marketplace/checkout/cs_test_market_paid')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'paid')
+            ->assertJsonPath('data.total', 9)
+            ->assertJsonPath('data.vendor.name', 'Les Jardins du Marché');
+
+        $this->getJson('/api/marketplace/checkout/cs_test_market_paid')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'paid');
+
+        $this->assertDatabaseCount('sales', 1);
+        $this->assertDatabaseHas('sales', ['payment_method' => 'card', 'payment_status' => 'paid', 'total' => 9]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $seller['product_id'], 'quantity' => 3]);
+        $this->assertDatabaseHas('online_orders', ['stripe_checkout_session_id' => 'cs_test_market_paid', 'status' => 'paid']);
+    }
+
+    public function test_online_checkout_rejects_an_unpublished_product(): void
+    {
+        $registration = $this->postJson('/api/auth/register', [
+            'name' => 'Vendeur Test',
+            'email' => 'unpublished@example.test',
+            'password' => 'market-connect-strong-password',
+            'password_confirmation' => 'market-connect-strong-password',
+            'business_name' => 'Stand non publié',
+        ])->assertCreated();
+
+        $vendorId = $registration->json('vendors.0.id');
+        $vendor = Vendor::query()->findOrFail($vendorId);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_checkout_test',
+            'stripe_charges_enabled' => true,
+            'stripe_payouts_enabled' => true,
+        ]);
+
+        $headers = ['Authorization' => 'Bearer '.$registration->json('token')];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$vendorId.'/products', [
+            'name' => 'Produit caché',
+            'price' => 3,
+            'cost_price' => 1,
+            'unit' => 'piece',
+            'initial_stock' => 3,
+        ])->assertCreated()->json('data');
+
+        $this->fakeStripeCheckout();
+
+        $this->postJson('/api/marketplace/vendors/'.$vendorId.'/checkout', [
+            'customer_name' => 'Client',
+            'customer_email' => 'client@example.test',
+            'items' => [['product_id' => $product['id'], 'quantity' => 1]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertUnprocessable();
+
+        $this->assertDatabaseCount('online_orders', 0);
+    }
+
+    public function test_fractional_weight_quantity_is_rounded_once_to_euro_cents_and_sent_as_a_checkout_line(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_weight_order');
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 0.25]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('total', 1.13);
+
+        $order = OnlineOrder::query()->with('items')->firstOrFail();
+        $this->assertSame('1.13', $order->total);
+        $this->assertSame('0.250', $order->items->first()->quantity);
+        $this->assertSame('kg', $order->items->first()->unit);
+        Http::assertSent(fn ($request): bool =>
+            $request->url() === 'https://api.stripe.com/v1/checkout/sessions'
+            && str_contains($request->body(), 'unit_amount%5D=113')
+            && str_contains($request->body(), 'Quantit%C3%A9%20%3A%200.25%20kg')
+            && str_contains($request->body(), 'quantity%5D=1')
+        );
+    }
+
+    public function test_checkout_webhook_confirms_sale_and_stock_once_with_a_valid_signature(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.webhook_secret' => 'whsec_market_checkout',
+            'services.stripe.platform_fee_percent' => 10,
+        ]);
+
+        Http::fake([
+            'https://api.stripe.com/v1/accounts/acct_market_checkout_test' => Http::response([
+                'id' => 'acct_market_checkout_test',
+                'charges_enabled' => true,
+                'payouts_enabled' => true,
+            ], 200),
+            'https://api.stripe.com/v1/checkout/sessions' => Http::response([
+                'id' => 'cs_test_webhook_order',
+                'url' => 'https://checkout.stripe.test/webhook',
+                'status' => 'open',
+                'expires_at' => now()->addMinutes(45)->timestamp,
+            ], 200),
+        ]);
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        $event = [
+            'id' => 'evt_market_checkout_paid',
+            'object' => 'event',
+            'type' => 'checkout.session.completed',
+            'data' => ['object' => [
+                'id' => 'cs_test_webhook_order',
+                'object' => 'checkout.session',
+                'payment_status' => 'paid',
+                'currency' => 'eur',
+                'amount_total' => 900,
+                'payment_intent' => 'pi_market_checkout_webhook',
+                'metadata' => [
+                    'market_order_id' => (string) $order->id,
+                    'vendor_id' => (string) $order->vendor_id,
+                ],
+            ]],
+        ];
+
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_checkout');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk()->assertJsonPath('received', true);
+
+        // A second delivery of the exact event must not create another sale.
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk();
+
+        $this->assertDatabaseCount('sales', 1);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'paid']);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $seller['product_id'], 'quantity' => 3]);
+    }
+
+    public function test_vendor_can_view_their_online_orders_and_customer_details(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_vendor_order');
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $registration = $this->withHeaders(['Authorization' => 'Bearer '.User::query()
+            ->where('email', 'camille-market@example.test')->firstOrFail()->createToken('test')->plainTextToken])
+            ->getJson('/api/vendor/'.$seller['vendor_id'].'/online-orders');
+
+        $registration->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.customer_name', 'Alex Client')
+            ->assertJsonPath('data.0.customer_email', 'alex@example.test')
+            ->assertJsonPath('data.0.status', 'pending');
+    }
+
+
+    public function test_paid_checkout_is_refunded_with_transfer_reversal_if_stock_is_no_longer_available(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.webhook_secret' => 'whsec_market_checkout',
+            'services.stripe.platform_fee_percent' => 10,
+        ]);
+
+        Http::fake([
+            'https://api.stripe.com/v1/accounts/acct_market_checkout_test' => Http::response([
+                'id' => 'acct_market_checkout_test',
+                'charges_enabled' => true,
+                'payouts_enabled' => true,
+            ], 200),
+            'https://api.stripe.com/v1/checkout/sessions' => Http::response([
+                'id' => 'cs_test_conflicting_stock',
+                'url' => 'https://checkout.stripe.test/conflict',
+                'status' => 'open',
+                'expires_at' => now()->addMinutes(45)->timestamp,
+            ], 200),
+            'https://api.stripe.com/v1/refunds' => Http::response([
+                'id' => 're_test_market_refund',
+                'status' => 'succeeded',
+            ], 200),
+        ]);
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        // Simulate an in-person sale consuming stock while the buyer is in Checkout.
+        \App\Models\StockItem::query()
+            ->where('product_id', $seller['product_id'])
+            ->update(['quantity' => 1]);
+
+        $event = [
+            'id' => 'evt_market_checkout_stock_conflict',
+            'object' => 'event',
+            'type' => 'checkout.session.completed',
+            'data' => ['object' => [
+                'id' => 'cs_test_conflicting_stock',
+                'object' => 'checkout.session',
+                'payment_status' => 'paid',
+                'currency' => 'eur',
+                'amount_total' => 900,
+                'payment_intent' => 'pi_market_checkout_conflict',
+                'metadata' => [
+                    'market_order_id' => (string) $order->id,
+                    'vendor_id' => (string) $order->vendor_id,
+                ],
+            ]],
+        ];
+
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_checkout');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk();
+
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refunded',
+            'stripe_payment_intent_id' => 'pi_market_checkout_conflict',
+        ]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $seller['product_id'], 'quantity' => 1]);
+
+        Http::assertSent(fn ($request): bool =>
+            $request->url() === 'https://api.stripe.com/v1/refunds'
+            && str_contains($request->body(), 'payment_intent=pi_market_checkout_conflict')
+            && str_contains($request->body(), 'reverse_transfer=true')
+            && str_contains($request->body(), 'refund_application_fee=true')
+        );
+    }
+
+}

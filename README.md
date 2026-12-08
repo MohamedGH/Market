@@ -12,9 +12,12 @@ Le dépôt contient désormais un premier **espace vendeur connecté** à l'API 
 - Saisie des dépenses professionnelles.
 - Mode hors connexion complet pour ventes, mouvements de stock, pertes et dépenses, avec synchronisation différée idempotente.
 - Paiements par carte avec Stripe Connect Express et Stripe Terminal : onboarding vendeur, association du lecteur et suivi serveur de l'autorisation/capture.
+- Boutique consommateur /shop : catalogue public, panier séparé par vendeur et redirection vers Stripe Checkout.
+- Stripe Connect Express pour les vendeurs, paiements marketplace et commission Market configurable.
+- Réservation temporaire des stocks, création de la vente après confirmation du paiement et remboursement automatique en cas de conflit de stock.
 - Tableau de bord et résultat estimé à partir des données enregistrées.
 
-Les espaces consommateur, organisateur et administration sont encore des aperçus de démonstration ; leurs API métier ne sont pas encore implémentées.
+La boutique consommateur /shop est connectée au catalogue, aux commandes et aux paiements Stripe Checkout. Les espaces organisateur et administration restent des aperçus de démonstration.
 
 ## Stack
 
@@ -95,6 +98,61 @@ Copiez le secret de signature `whsec_...` affiché par Stripe CLI dans `STRIPE_W
 
 Le paiement par terminal nécessite une connexion Internet : il n'est pas ajouté à la file de caisse hors connexion. Les espèces, virements et autres moyens non connectés à un prestataire restent des déclarations vendeur. Le code Stripe est intégré, mais le compte de plateforme, les clés, le webhook, les vérifications d'identité du vendeur et le lecteur physique doivent être configurés pour pouvoir encaisser réellement.
 
+## Paiements en ligne — Stripe Checkout + Connect
+
+La boutique publique est accessible sur http://localhost:5173/shop. Les clients peuvent parcourir les produits publiés des vendeurs activés, composer un panier et payer via la page Checkout hébergée par Stripe.
+
+Chaque paiement est rattaché à un seul vendeur. Le client valide donc une commande et un Checkout par vendeur. Stripe Checkout prend en charge la saisie des informations de carte ; Market ne manipule ni ne conserve les numéros de carte.
+
+Le modèle Connect est celui des destination charges : le paiement est créé par la plateforme, transféré au compte Express du vendeur et peut inclure une commission Market. Le taux de commission est désactivé par défaut (0 %) et configurable dans l'API avec STRIPE_PLATFORM_FEE_PERCENT. Les frais Stripe restent soumis au contrat du compte de plateforme.
+
+### Configuration et mise en service
+
+1. Activez Stripe Checkout et Stripe Connect sur le compte de plateforme Market.
+2. Dans apps/api/.env, configurez les clés de test :
+
+~~~dotenv
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+STRIPE_FRONTEND_URL=http://localhost:5173
+STRIPE_PLATFORM_FEE_PERCENT=0
+~~~
+
+3. Depuis apps/api, appliquez la migration et rechargez la configuration :
+
+~~~powershell
+php artisan migrate
+php artisan config:clear
+php artisan serve
+~~~
+
+4. Pour recevoir les événements Stripe en local, installez Stripe CLI puis exécutez :
+
+~~~powershell
+stripe listen --forward-to http://127.0.0.1:8000/api/webhooks/stripe
+~~~
+
+Copiez le whsec_... affiché par la CLI dans STRIPE_WEBHOOK_SECRET, puis redémarrez Laravel. En production, configurez le webhook vers https://VOTRE_API/api/webhooks/stripe.
+
+Abonnez le webhook aux événements suivants : account.updated, checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed et refund.updated. Conservez également les événements terminal.reader.action_succeeded, terminal.reader.action_failed, terminal.reader.action_updated et payment_intent.succeeded utilisés par Stripe Terminal.
+
+5. Le vendeur ouvre « Paiements Stripe » et termine l'onboarding Connect Express. Il doit avoir charges_enabled et payouts_enabled activés pour recevoir des commandes.
+6. Il publie ses produits dans son catalogue. Ils deviennent visibles dans /shop lorsque son compte Connect peut encaisser.
+
+### Parcours de commande
+
+- L'API recalcule chaque prix depuis le catalogue : les prix envoyés par le navigateur ne sont jamais utilisés.
+- Les commandes en attente réservent temporairement le stock jusqu'à la fin de la session Checkout (45 minutes).
+- La vente et les sorties de stock ne sont créées qu'après vérification du paiement confirmé par Stripe, par webhook signé ou synchronisation serveur au retour du client.
+- Si le stock a été vendu au comptoir pendant que le client payait, Market demande un remboursement avec annulation du transfert au vendeur et restitution de la commission de plateforme.
+- Le vendeur suit les commandes et les coordonnées fournies par les clients dans « Commandes en ligne ».
+
+Pour les articles vendus au poids (kg ou litre), les quantités décimales sont enregistrées ; Stripe reçoit le montant total arrondi au centime, avec la quantité et l'unité indiquées dans le détail de ligne. Les produits à l'unité/lot restent commandés en quantités entières.
+
+Les remboursements manuels depuis un écran vendeur, les frais de livraison, le choix du lieu et du créneau de retrait, les notifications de préparation et le rapprochement comptable ne sont pas encore inclus.
+
+Sécurité : les clés Stripe sont uniquement côté Laravel ; ne publiez jamais sk_test_..., sk_live_... ou whsec_... dans GitHub ou dans le frontend. Testez intégralement avec les clés de test avant d'activer les paiements réels.
+
 ## Principales routes API
 
 - POST /api/auth/register — créer un compte et un profil vendeur.
@@ -107,6 +165,10 @@ Le paiement par terminal nécessite une connexion Internet : il n'est pas ajout�
 - /api/vendor/{vendor}/losses — pertes et invendus.
 - /api/vendor/{vendor}/expenses — frais professionnels.
 - /api/vendor/{vendor}/dashboard — indicateurs du jour.
+- GET /api/marketplace/products — catalogue public éligible au Checkout.
+- POST /api/marketplace/vendors/{vendor}/checkout — créer ou reprendre un Checkout pour un vendeur.
+- GET /api/marketplace/checkout/{session_id} — vérifier le résultat de la session Stripe.
+- GET /api/vendor/{vendor}/online-orders — consulter les commandes marketplace (authentification vendeur obligatoire).
 
 Les routes privées nécessitent un jeton Sanctum dans l'en-tête Authorization: Bearer. Les droits sont vérifiés sur le propriétaire du profil vendeur.
 
@@ -159,7 +221,7 @@ docs/
 ## Étapes à venir
 
 - Sessions de caisse, tickets, remboursements et clôtures de caisse.
-- Commandes et paiements marketplace.
+- Expédition, retraits, créneaux, notifications et gestion des remboursements depuis l'interface.
 - Espace consommateur, organisateur et administration connectés.
 - Fidélité, notifications, cartes et fonctions IA.
 

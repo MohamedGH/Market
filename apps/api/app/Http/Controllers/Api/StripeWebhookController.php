@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Models\TerminalPaymentSession;
 use App\Models\Vendor;
+use App\Services\OnlineCheckoutService;
 use App\Services\StripeApiService;
 use App\Services\TerminalPaymentService;
 use Illuminate\Http\JsonResponse;
@@ -16,6 +17,7 @@ class StripeWebhookController
     public function __construct(
         private readonly StripeApiService $stripe,
         private readonly TerminalPaymentService $payments,
+        private readonly OnlineCheckoutService $onlineCheckout,
     ) {
     }
 
@@ -62,6 +64,16 @@ class StripeWebhookController
                 if ($session && (! $connectedAccountId || $session->vendor?->stripe_account_id === $connectedAccountId)) {
                     $this->payments->synchronize($session);
                 }
+            }
+
+            if (in_array($type, [
+                'checkout.session.completed',
+                'checkout.session.expired',
+                'checkout.session.async_payment_succeeded',
+                'checkout.session.async_payment_failed',
+                'refund.updated',
+            ], true)) {
+                $this->onlineCheckout->handleCheckoutEvent($type, is_array($object) ? $object : []);
             }
         } catch (Throwable $exception) {
             Log::error('Stripe webhook processing failed.', [
