@@ -1,6 +1,6 @@
 <?php
 
-use Illuminate\\Support\\Facades\\Artisan;
+use Illuminate\Support\Facades\Artisan;
 
 Artisan::command('marche:about', function () {
     $this->info('Marché Connect API — Laravel 13');
