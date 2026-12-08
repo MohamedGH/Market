@@ -13,11 +13,29 @@ export type OfflineStockPayload = {
   idempotency_key: string;
 };
 
+export type OfflineLossPayload = {
+  product_id: number;
+  loss_type: "unsold" | "spoiled" | "damaged" | "other";
+  quantity: number;
+  unit_cost: number;
+  notes: string | null;
+  occurred_at: string;
+  idempotency_key: string;
+};
+
+export type OfflineExpensePayload = {
+  category: string;
+  label: string;
+  amount: number;
+  spent_on: string;
+  idempotency_key: string;
+};
+
 export type OfflineOperation = {
   id: string;
   vendorId: number;
-  kind: "sale" | "stock";
-  payload: OfflineSalePayload | OfflineStockPayload;
+  kind: "sale" | "stock" | "loss" | "expense";
+  payload: OfflineSalePayload | OfflineStockPayload | OfflineLossPayload | OfflineExpensePayload;
   createdAt: string;
   status: "pending" | "failed";
   error?: string;
