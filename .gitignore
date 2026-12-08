@@ -1,0 +1,15 @@
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.log
+vendor/
+.env
+.phpunit.cache/
+storage/*.key
+bootstrap/cache/*.php
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/

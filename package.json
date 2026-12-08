@@ -1,0 +1,13 @@
+{
+  "name": "marche-connect",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.8.1",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "dev": "pnpm --filter @marche-connect/web dev",
+    "build": "pnpm --filter @marche-connect/web build",
+    "typecheck": "pnpm --filter @marche-connect/web typecheck",
+    "test": "pnpm --filter @marche-connect/web test"
+  }
+}
