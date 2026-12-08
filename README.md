@@ -6,9 +6,11 @@ Le dépôt contient désormais un premier **espace vendeur connecté** à l'API 
 - Authentification et création du profil professionnel.
 - Catalogue de produits avec prix de vente, coût d'achat et publication.
 - Stocks, seuils d'alerte et historique des mouvements.
-- Saisie de ventes avec contrôle de stock et clé d'idempotence.
-- Déclaration des pertes et invendus.
+- Caisse multi-produits : plusieurs articles, quantités, remises et moyens de paiement déclarés.
+- Export CSV de l'historique des ventes, y compris les opérations locales en attente.
+- Déclaration des pertes et invendus avec contrôle de stock.
 - Saisie des dépenses professionnelles.
+- Mode hors connexion complet pour ventes, mouvements de stock, pertes et dépenses, avec synchronisation différée idempotente.
 - Tableau de bord et résultat estimé à partir des données enregistrées.
 
 Les espaces consommateur, organisateur et administration sont encore des aperçus de démonstration ; leurs API métier ne sont pas encore implémentées.
@@ -73,11 +75,11 @@ Les routes privées nécessitent un jeton Sanctum dans l'en-tête Authorization:
 
 ## Mode hors connexion vendeur
 
-Après une première ouverture avec connexion, le navigateur conserve une copie locale du catalogue et des stocks. Les ventes et mouvements de stock saisis ensuite sont d'abord enregistrés dans IndexedDB sur l'appareil, puis envoyés à l'API dès le retour du réseau (événement `online`, retour dans l'onglet ou action manuelle). Le service worker met en cache l'application web pour permettre son rechargement hors connexion.
+Après une première ouverture avec connexion, le navigateur conserve une copie locale du catalogue et des stocks. Les ventes multi-produits, mouvements de stock, pertes et dépenses sont d'abord enregistrés dans IndexedDB sur l'appareil, puis envoyés à l'API dès le retour du réseau (événement `online`, retour dans l'onglet ou action manuelle). Le service worker met en cache l'application web pour permettre son rechargement hors connexion.
 
-Les opérations sont synchronisées dans leur ordre de saisie. Chaque opération garde sa clé UUID d'idempotence ; une nouvelle tentative ne doit donc pas créer une deuxième vente ou un deuxième mouvement. Les ventes hors ligne transmettent également le prix unitaire observé à la caisse et l'heure réelle de la vente : l'API conserve ces données dans l'historique au lieu de reprendre le prix du catalogue au moment de la synchronisation.
+Les opérations sont synchronisées dans leur ordre de saisie. Chaque opération garde sa clé UUID d'idempotence ; une nouvelle tentative ne doit donc pas créer une deuxième vente, un deuxième mouvement, une deuxième perte ou une deuxième dépense. Les ventes hors ligne conservent leurs prix de ligne, coûts d'achat, remise et heure de vente ; les pertes conservent également leur heure de déclaration.
 
-En cas de conflit métier (par exemple stock devenu insuffisant sur le serveur), la file s'arrête à cette opération et la signale comme « à vérifier ». Les opérations suivantes restent en attente jusqu'à résolution puis nouvelle tentative. Les autres écritures (création/modification de produits, pertes et dépenses) nécessitent encore une connexion. Le cache local est propre au navigateur et à l'appareil ; il ne remplace pas une sauvegarde serveur ni une caisse certifiée.
+En cas de conflit métier (par exemple stock devenu insuffisant sur le serveur), la file s'arrête à cette opération et la signale comme « à vérifier ». Les opérations suivantes restent en attente jusqu'à résolution puis nouvelle tentative. La création et la modification des produits nécessitent encore une connexion. Le cache local est propre au navigateur et à l'appareil ; il ne remplace pas une sauvegarde serveur ni une caisse certifiée.
 
 ## Règles importantes
 
@@ -118,8 +120,8 @@ docs/
 
 ## Étapes à venir
 
-- Mode hors connexion vendeur : catalogue et stocks mis en cache localement, ventes et mouvements conservés dans IndexedDB, synchronisation automatique à la reconnexion avec clés d'idempotence.
-- Sessions de caisse, tickets et remboursements.
+- Sessions de caisse, tickets, remboursements et clôtures de caisse.
+- Sessions de caisse, tickets, remboursements et clôtures de caisse.
 - Commandes et paiements marketplace.
 - Espace consommateur, organisateur et administration connectés.
 - Fidélité, notifications, cartes et fonctions IA.

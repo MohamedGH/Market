@@ -1,19 +1,22 @@
 # Feuille de route
 
-## Socle et espace vendeur — première tranche livrée
+## Socle et espace vendeur
 - [x] Initialiser le monorepo et la documentation produit.
 - [x] API Laravel 13, PostgreSQL, migrations et CI.
 - [x] Authentification Sanctum : inscription, connexion, profil courant, révocation.
 - [x] Isolation des ressources par propriétaire vendeur.
 - [x] CRUD catalogue : prix public, coût d'achat, unité et publication.
 - [x] Stocks, seuils, mouvements et historique.
-- [x] Caisse : ventes, prix du catalogue, remise, moyen de paiement déclaré.
+- [x] Caisse multi-produits : lignes, quantités, remises et moyens de paiement déclarés.
+- [x] Export CSV de l'historique des ventes.
 - [x] Déclarations de pertes et d'invendus avec sortie de stock.
 - [x] Saisie des frais professionnels.
-- [x] Indicateurs du jour et résultat opérationnel estimé.
-- [x] Tests API d'inscription, autorisations, opérations de vente et idempotence.
-- [ ] Mode hors connexion avec file locale idempotente et reprise de synchronisation.
-- [ ] Tickets, annulations, remboursements et clôtures de caisse.
+- [x] Mode hors connexion : ventes, stocks, pertes et dépenses conservés localement puis synchronisés avec idempotence.
+- [x] Conservation des horodatages et des coûts/prix de ligne lors des synchronisations différées.
+- [x] Tableau de bord et résultat opérationnel estimé.
+- [x] Tests API de ventes multi-produits, synchronisation idempotente, pertes et dépenses.
+- [ ] Tickets de caisse imprimables, annulations, remboursements et clôtures de caisse.
+- [ ] Résolution avancée des conflits multi-appareils et synchronisation des modifications de catalogue.
 
 ## Marketplace consommateur
 - [ ] Annuaire public des marchés et vendeurs.
