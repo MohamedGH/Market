@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign,
   LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart,
-  Store, TrendingDown, TrendingUp, X,
+  Store, TrendingDown, TrendingUp, X, CreditCard,
 } from "lucide-react";
 import { ApiError, apiRequest } from "../lib/api";
 import type { VendorProfile, AuthUser } from "../auth/types";
+import StripePaymentsSettings from "./StripePaymentsSettings";
 import {
   enqueueOfflineOperation, failOfflineOperation, listOfflineOperations,
   loadVendorSnapshot, removeOfflineOperation, retryOfflineOperations,
@@ -25,11 +26,22 @@ type Sale = { id: number | string; reference: string; total: number | string; pa
 type Loss = { id: number | string; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string }; pending?: boolean; syncError?: string };
 type Expense = { id: number | string; category: string; label: string; amount: number; spent_on: string; pending?: boolean; syncError?: string };
 type SaleCartLine = { productId: number; quantity: number };
+type TerminalPayment = {
+  id: number;
+  status: "creating" | "in_progress" | "failed" | "paid" | "cancelled" | "refunded";
+  total: number;
+  currency: string;
+  reader_action_status: string | null;
+  failure_code: string | null;
+  failure_message: string | null;
+  sale_id: number | null;
+  paid_at: string | null;
+};
 type Dashboard = {
   date: string; revenue: number; sales_count: number; average_basket: number; cost_of_goods: number;
   losses_cost: number; expenses: number; estimated_result: number; low_stock_count: number; active_products_count: number;
 };
-type View = "overview" | "products" | "stock" | "sales" | "losses" | "expenses" | "profitability";
+type View = "overview" | "products" | "stock" | "sales" | "losses" | "expenses" | "profitability" | "payments";
 type Modal = "product" | "sale" | "stock" | "loss" | "expense" | null;
 
 const currency = (value: number | string) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(Number(value) || 0);
@@ -48,6 +60,7 @@ const nav: { id: View; label: string; icon: typeof Store }[] = [
   { id: "losses", label: "Pertes & invendus", icon: TrendingDown },
   { id: "expenses", label: "Dépenses", icon: Receipt },
   { id: "profitability", label: "Rentabilité", icon: ChartNoAxesCombined },
+  { id: "payments", label: "Paiements Stripe", icon: CreditCard },
 ];
 
 function Metric({ label, value, note, icon: Icon, tone = "green" }: {
@@ -74,6 +87,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [operationKey, setOperationKey] = useState("");
   const [saleCart, setSaleCart] = useState<SaleCartLine[]>([]);
   const [saleDiscount, setSaleDiscount] = useState("0");
+  const [terminalPayment, setTerminalPayment] = useState<TerminalPayment | null>(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -344,6 +358,56 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     };
   }, [refresh, syncQueue]);
 
+  useEffect(() => {
+    if (!terminalPayment || ["paid", "failed", "cancelled", "refunded"].includes(terminalPayment.status)) return;
+
+    let active = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await apiRequest<{ data: TerminalPayment }>(
+          base + "/payments/terminal/sessions/" + terminalPayment.id,
+          token,
+        );
+        if (!active) return;
+        setTerminalPayment(result.data);
+        if (result.data.status === "paid") {
+          await refresh();
+        } else if (!["failed", "cancelled", "refunded"].includes(result.data.status)) {
+          timer = window.setTimeout(poll, 1800);
+        }
+      } catch (reason) {
+        if (!active) return;
+        setError(reason instanceof Error ? reason.message : "Le statut du paiement Stripe n'a pas pu être actualisé.");
+        timer = window.setTimeout(poll, 3000);
+      }
+    };
+
+    timer = window.setTimeout(poll, 1200);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [base, refresh, terminalPayment?.id, terminalPayment?.status, token]);
+
+  async function retryTerminalPayment() {
+    if (!terminalPayment) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiRequest<{ data: TerminalPayment }>(
+        base + "/payments/terminal/sessions/" + terminalPayment.id + "/retry",
+        token,
+        { method: "POST" },
+      );
+      setTerminalPayment(result.data);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Le paiement ne peut pas être relancé.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const filteredProducts = useMemo(
     () => products.filter((product) => (product.name + " " + (product.sku ?? "") + " " + (product.category ?? "")).toLowerCase().includes(search.toLowerCase())),
     [products, search],
@@ -439,6 +503,30 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           const discount = Number(saleDiscount) || 0;
           if (!Number.isFinite(discount) || discount < 0 || discount > saleSubtotal) {
             throw new Error("La remise doit être comprise entre 0 et le sous-total.");
+          }
+          if (value("payment_method") === "card") {
+            if (offline || !navigator.onLine) {
+              throw new Error("Le paiement par terminal Stripe nécessite une connexion Internet. La vente n'a pas été enregistrée.");
+            }
+
+            const result = await apiRequest<{ data: TerminalPayment }>(
+              base + "/payments/terminal/sessions",
+              token,
+              {
+                method: "POST",
+                body: JSON.stringify({
+                  items: Array.from(groupedQuantities.entries()).map(([product_id, quantity]) => ({ product_id, quantity })),
+                  discount_total: Math.round(discount * 100) / 100,
+                  idempotency_key: idempotencyKey,
+                }),
+              },
+            );
+
+            setTerminalPayment(result.data);
+            setModal(null);
+            setEditingProduct(null);
+            setSaleCart([]);
+            return;
           }
           kind = "sale";
           payload = {
@@ -599,6 +687,15 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         </header>
 
         <div className="seller-content">
+          {terminalPayment && <div className={"seller-terminal-payment " + (terminalPayment.status === "paid" ? "is-paid" : terminalPayment.status === "failed" ? "is-failed" : "")} role="status">
+            <div className="seller-terminal-payment-icon"><CreditCard size={18} /></div>
+            <div className="seller-terminal-payment-copy">
+              <strong>{terminalPayment.status === "paid" ? "Paiement carte confirmé" : terminalPayment.status === "failed" ? "Paiement carte non autorisé" : terminalPayment.status === "cancelled" ? "Paiement annulé" : terminalPayment.status === "refunded" ? "Paiement remboursé" : "Présentez la carte sur le lecteur Stripe"}</strong>
+              <span>{terminalPayment.status === "paid" ? "La vente a été enregistrée et le stock a été déduit." : terminalPayment.failure_message ?? "Montant : " + currency(terminalPayment.total) + ". Le lecteur attend la carte du client."}</span>
+            </div>
+            {terminalPayment.status === "failed" && <button type="button" className="seller-secondary" onClick={() => void retryTerminalPayment()} disabled={busy}>Réessayer</button>}
+            {["paid", "cancelled", "refunded"].includes(terminalPayment.status) && <button type="button" className="seller-icon-button" onClick={() => setTerminalPayment(null)} aria-label="Masquer le statut"><X size={15} /></button>}
+          </div>}
           {(offline || pendingOperations.length > 0 || syncing) && <div className={offline ? "seller-offline-banner is-offline" : "seller-offline-banner"} role="status">
             <div><strong>{offline ? "Mode hors connexion" : syncing ? "Synchronisation en cours" : "Opérations à synchroniser"}</strong><span>{pendingOperations.length} opération(s) conservée(s) sur cet appareil. Ventes, stocks, pertes et dépenses seront envoyés automatiquement dès le retour du réseau.</span></div>
             {pendingOperations.some((operation) => operation.status === "failed") && <button className="seller-secondary" onClick={() => void retrySynchronization()}>Réessayer</button>}
@@ -629,7 +726,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             <div className="seller-dashboard-grid">
               <section className="seller-panel">
                 <div className="seller-panel-heading"><div><h2>Dernières ventes</h2><p>Transactions enregistrées sur votre compte</p></div><button onClick={() => setView("sales")}>Tout voir <ArrowUpRight size={14} /></button></div>
-                {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>PAIEMENT</th><th>MONTANT</th></tr></thead><tbody>{visibleSales.slice(0, 6).map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente enregistrée" description="Enregistrez votre première vente pour commencer à suivre votre activité." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button>} />}
+                {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>PAIEMENT</th><th>MONTANT</th></tr></thead><tbody>{visibleSales.slice(0, 6).map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.payment_method === "card" ? "Carte Stripe" : sale.payment_method === "cash" ? "Espèces" : sale.payment_method === "transfer" ? "Virement" : "Autre"}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente enregistrée" description="Enregistrez votre première vente pour commencer à suivre votre activité." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button>} />}
               </section>
               <section className="seller-panel seller-alert-panel">
                 <div className="seller-panel-heading"><div><h2>À surveiller</h2><p>Produits au niveau d'alerte</p></div><Boxes size={17} /></div>
@@ -652,7 +749,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
           {!loading && view === "sales" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions, y compris les ventes locales en attente</p></div><div className="seller-heading-actions"><button className="seller-secondary" onClick={exportSalesCsv}><Receipt size={14} /> Exporter CSV</button><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div></div>
-            {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{visibleSales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
+            {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{visibleSales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method === "card" ? "Carte Stripe" : sale.payment_method === "cash" ? "Espèces" : sale.payment_method === "transfer" ? "Virement" : "Autre"}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
           </section>}
 
           {!loading && view === "losses" && <section className="seller-panel">
@@ -664,6 +761,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             <div className="seller-panel-heading"><div><h2>Dépenses professionnelles</h2><p>Frais d'emplacement, transport, approvisionnement et autres charges.</p></div><button className="seller-primary" onClick={() => openModal("expense")}><Plus size={15} /> Ajouter une dépense</button></div>
             {visibleExpenses.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>CATÉGORIE</th><th>LIBELLÉ</th><th>MONTANT</th></tr></thead><tbody>{visibleExpenses.map((expense) => <tr key={expense.id}><td>{expense.spent_on}{expense.pending && <small>{expense.syncError ?? "En attente de synchronisation"}</small>}</td><td>{expense.category}</td><td>{expense.label}</td><td className="seller-amount">{currency(expense.amount)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune dépense saisie" description="Ajoutez vos frais pour calculer un résultat plus représentatif de chaque journée." />}
           </section>}
+
+          {!loading && view === "payments" && <StripePaymentsSettings token={token} vendor={vendor} />}
 
           {!loading && view === "profitability" && dashboard && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Rentabilité du jour</h2><p>Calcul indicatif sur les opérations enregistrées le {dashboard.date}.</p></div><span className="seller-date-chip">{dashboard.date}</span></div>
@@ -722,8 +821,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
               <div><span>Sous-total</span><strong>{currency(saleSubtotal)}</strong></div>
               <div className="seller-cart-grand-total"><span>Total à encaisser</span><strong>{currency(saleTotal)}</strong></div>
             </div>
-            <label className="seller-cart-payment">Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte (saisie manuelle)</option><option value="transfer">Virement</option><option value="other">Autre</option></select></label>
-            <p className="seller-modal-note">Chaque article reprend son prix et son coût d'achat actuels. La vente complète est enregistrée en une seule opération, même hors connexion. Aucun terminal bancaire n'est connecté.</p>
+            <label className="seller-cart-payment">Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte bancaire — terminal Stripe</option><option value="transfer">Virement (déclaration)</option><option value="other">Autre (déclaration)</option></select></label>
+            <p className="seller-modal-note">Les ventes en espèces, virements et autres moyens peuvent être enregistrées hors connexion. Le paiement par carte Stripe exige un lecteur associé au compte vendeur et une connexion Internet ; la vente n'est validée qu'après confirmation de Stripe.</p>
           </>}
 
           {modal === "stock" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{projected.products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity} {product.unit}</option>)}</select></label><label>Type de mouvement<select name="movement_type"><option value="receipt">Entrée de stock</option><option value="adjustment">Ajustement (+ ou −)</option></select></label><label>Quantité<input name="quantity" type="number" step="0.001" defaultValue="1" required /></label><label className="span-two">Motif<input name="reason" placeholder="Réapprovisionnement, correction…" maxLength={120} /></label><p className="seller-modal-note span-two">Une sortie ne peut pas faire passer le stock sous zéro. Les mouvements restent historisés.</p></div>}
