@@ -12,6 +12,7 @@ type Product = {
   id: number; sku: string | null; name: string; category: string | null; description: string | null;
   price: number; cost_price: number; unit: string; is_published: boolean; stock_quantity: number; alert_threshold: number;
 };
+type StockMovement = { id: number; product_id: number; movement_type: string; quantity: number; reason: string | null; occurred_at: string; product?: { name: string; unit: string } };
 type Stock = { product_id: number; name: string; sku: string | null; unit: string; quantity: number; alert_threshold: number; is_low: boolean };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
 type Sale = { id: number; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[] };
@@ -56,12 +57,14 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [view, setView] = useState<View>("overview");
   const [products, setProducts] = useState<Product[]>([]);
   const [stock, setStock] = useState<Stock[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [losses, setLosses] = useState<Loss[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [operationKey, setOperationKey] = useState("");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -73,9 +76,10 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     setLoading(true);
     setError("");
     try {
-      const [productResult, stockResult, salesResult, lossResult, expenseResult, dashboardResult] = await Promise.all([
+      const [productResult, stockResult, movementResult, salesResult, lossResult, expenseResult, dashboardResult] = await Promise.all([
         apiRequest<{ data: Product[] }>(base + "/products", token),
         apiRequest<{ data: Stock[] }>(base + "/stock", token),
+        apiRequest<{ data: StockMovement[] }>(base + "/stock/movements", token),
         apiRequest<{ data: Sale[] }>(base + "/sales", token),
         apiRequest<{ data: Loss[] }>(base + "/losses", token),
         apiRequest<{ data: Expense[] }>(base + "/expenses", token),
@@ -83,6 +87,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       ]);
       setProducts(productResult.data);
       setStock(stockResult.data);
+      setMovements(movementResult.data);
       setSales(salesResult.data);
       setLosses(lossResult.data);
       setExpenses(expenseResult.data);
@@ -103,6 +108,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
   function openModal(next: Exclude<Modal, null>, product: Product | null = null) {
     setEditingProduct(product);
+    setOperationKey(next === "sale" || next === "stock" || next === "loss" ? crypto.randomUUID() : "");
     setError("");
     setModal(next);
   }
@@ -144,7 +150,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           body: JSON.stringify({
             items: [{ product_id: Number(value("product_id")), quantity: Number(value("quantity")) }],
             payment_method: value("payment_method"),
-            idempotency_key: crypto.randomUUID(),
+            idempotency_key: operationKey,
           }),
         });
       }
@@ -157,7 +163,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             movement_type: value("movement_type"),
             quantity: Number(value("quantity")),
             reason: value("reason") || null,
-            idempotency_key: crypto.randomUUID(),
+            idempotency_key: operationKey,
           }),
         });
       }
@@ -171,7 +177,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             quantity: Number(value("quantity")),
             unit_cost: value("unit_cost") ? Number(value("unit_cost")) : null,
             notes: value("notes") || null,
-            idempotency_key: crypto.randomUUID(),
+            idempotency_key: operationKey,
           }),
         });
       }
@@ -232,7 +238,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       <main className="seller-main">
         <header className="seller-topbar">
           <div><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
-          <div className="seller-top-actions"><span className="seller-live"><i /> Données synchronisées</span><button className="seller-icon-button" onClick={() => void refresh()} title="Actualiser"><RefreshCw size={17} /></button></div>
+          <div className="seller-top-actions"><span className="seller-live"><i /> API connectée</span><button className="seller-icon-button" onClick={() => void refresh()} title="Actualiser"><RefreshCw size={17} /></button></div>
         </header>
 
         <div className="seller-content">
@@ -278,6 +284,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           {!loading && view === "stock" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>État des stocks</h2><p>Quantités et seuils d'alerte enregistrés</p></div><button className="seller-secondary" onClick={() => openModal("stock")}><Plus size={15} /> Mouvement</button></div>
             {stock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th></tr></thead><tbody>{stock.map((item) => <tr key={item.product_id}><td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td><td className="seller-amount">{item.quantity} {item.unit}</td><td>{item.alert_threshold} {item.unit}</td><td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td></tr>)}</tbody></table></div> : <Empty title="Aucun stock à suivre" description="Créez un produit avec un stock initial pour démarrer." />}
+            {movements.length > 0 && <div className="seller-stock-history"><h3>Historique des mouvements</h3><div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>MOUVEMENT</th><th>QUANTITÉ</th><th>MOTIF</th></tr></thead><tbody>{movements.slice(0, 20).map((movement) => <tr key={movement.id}><td>{formatDate(movement.occurred_at)}</td><td>{movement.product?.name || "Produit"}</td><td>{movement.movement_type}</td><td className={movement.quantity < 0 ? "seller-negative" : "seller-amount"}>{movement.quantity > 0 ? "+" : ""}{movement.quantity}</td><td>{movement.reason || "—"}</td></tr>)}</tbody></table></div></div>}
           </section>}
 
           {!loading && view === "sales" && <section className="seller-panel">
