@@ -15,7 +15,11 @@
 - [x] Conservation des horodatages et des coûts/prix de ligne lors des synchronisations différées.
 - [x] Tableau de bord et résultat opérationnel estimé.
 - [x] Tests API de ventes multi-produits, synchronisation idempotente, pertes et dépenses.
-- [ ] Tickets de caisse imprimables, annulations, remboursements et clôtures de caisse.
+- [x] Stripe Connect Express : onboarding des vendeurs et statut des capacités de paiement.
+- [x] Stripe Terminal server-driven : création d'emplacement, association de lecteur, autorisation/capture de paiement et webhook signé.
+- [x] Caisse reliée au Terminal : statut du lecteur/paiement, contrôle stock avant capture et idempotence.
+- [ ] Tickets de caisse imprimables, remboursements depuis l'interface et clôtures de caisse.
+- [ ] Paramétrage multi-lecteurs et rapprochement des versements Stripe.
 - [ ] Résolution avancée des conflits multi-appareils et synchronisation des modifications de catalogue.
 
 ## Marketplace consommateur

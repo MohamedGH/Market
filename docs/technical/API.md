@@ -26,10 +26,29 @@ Les routes privées exigent `Authorization: Bearer {token}` et utilisent Laravel
 | GET/POST | /api/vendor/{vendor}/losses | Historique et déclaration des pertes |
 | GET/POST | /api/vendor/{vendor}/expenses | Historique et saisie des dépenses |
 | GET | /api/vendor/{vendor}/dashboard | Chiffres du jour et résultat estimé |
+| GET | /api/vendor/{vendor}/payments/stripe/status | Statut du compte Connect et du lecteur Terminal |
+| POST | /api/vendor/{vendor}/payments/stripe/onboarding | Créer/reprendre l'onboarding Express |
+| POST | /api/vendor/{vendor}/payments/terminal/location | Créer l'emplacement Stripe Terminal |
+| POST | /api/vendor/{vendor}/payments/terminal/readers | Associer un lecteur par son code d'enregistrement |
+| POST | /api/vendor/{vendor}/payments/terminal/sessions | Démarrer un paiement carte |
+| GET | /api/vendor/{vendor}/payments/terminal/sessions/{session} | Actualiser le statut et finaliser si Stripe a capturé |
+| POST | /api/vendor/{vendor}/payments/terminal/sessions/{session}/retry | Relancer le même PaymentIntent après un refus |
+| POST | /api/webhooks/stripe | Recevoir les événements Stripe (signature Stripe-Signature requise) |
+
+## Stripe Connect et Terminal
+
+Le modèle de paiement utilisé est un paiement direct dans le compte Stripe Express du vendeur. Les requêtes API Stripe côté serveur utilisent l'en-tête `Stripe-Account` du compte connecté. Aucune clé secrète Stripe n'est exposée au navigateur.
+
+Le paiement Terminal est server-driven et utilise un PaymentIntent EUR avec `card_present` et `capture_method=manual`. Le serveur conserve un instantané des lignes, prix, coûts et quantités au début de la session. Après le retour du lecteur, le serveur re-vérifie les stocks sous verrou SQL ; il capture ensuite le PaymentIntent, puis crée la vente et les mouvements de stock. Une session non confirmée n'est pas comptabilisée comme vente encaissée.
+
+L'endpoint webhook vérifie la signature HMAC Stripe à partir du corps HTTP brut, du timestamp et de `STRIPE_WEBHOOK_SECRET`. Les événements gérés mettent à jour le statut Connect ou déclenchent la réconciliation d'une action de lecteur / d'un PaymentIntent.
+
+**Prérequis de mise en service :** activer Connect et Terminal sur le compte de plateforme, configurer `STRIPE_SECRET_KEY` et `STRIPE_WEBHOOK_SECRET` dans le fichier d'environnement Laravel, terminer les vérifications Stripe pour chaque vendeur, configurer son emplacement et associer un lecteur compatible. En France, l'intégration server-driven doit utiliser un lecteur compatible tel que Stripe Reader S700. Le lecteur et le compte doivent être dans la même région prise en charge. La caisse par terminal nécessite Internet ; les paiements carte ne sont pas ajoutés à la file hors connexion.
 
 ## Idempotence et synchronisation différée
 
 - Chaque vente exige une `idempotency_key` UUID. Une répétition de la même clé renvoie la vente déjà créée sans déduire le stock une seconde fois.
+- Chaque session de paiement Terminal exige une `idempotency_key` UUID. Les appels PaymentIntent, traitement sur lecteur, capture, annulation et remboursement utilisent des clés d'idempotence serveur.
 - Chaque perte exige une `idempotency_key` UUID. Une répétition renvoie la perte existante sans nouvelle sortie de stock.
 - Les mouvements de stock acceptent une `idempotency_key` UUID pour rendre les reprises sûres.
 - Les dépenses acceptent une `idempotency_key` UUID ; le portail vendeur l'envoie systématiquement pour la synchronisation hors connexion.
@@ -41,8 +60,9 @@ Les routes privées exigent `Authorization: Bearer {token}` et utilisent Laravel
 - Le serveur vérifie que le profil vendeur appartient à l'utilisateur authentifié. Une ressource appartenant à un autre compte renvoie 404.
 - Les ventes et pertes vérifient le stock dans une transaction SQL et créent les mouvements correspondants.
 - Le serveur vérifie les quantités disponibles avant chaque déduction de stock.
-- Chaque ligne de vente conserve un prix et un coût d'achat de référence afin de préserver les calculs historiques. Les appels métier doivent rester réservés à l'application de confiance et être protégés contre l'altération des prix par un client non autorisé avant une mise en production publique.
-- Les saisies de moyen de paiement sont déclaratives. La confirmation d'un prestataire externe, les webhooks et les remboursements ne sont pas encore intégrés.
+- Les paiements carte ne sont considérés comme payés qu'après confirmation Stripe ; les autorisations restent en capture manuelle jusqu'à la vérification du stock.
+- Les remboursements de conflit extrême sont déclenchés côté serveur. Un écran d'administration des remboursements et du rapprochement des versements reste à développer.
+- Les choix espèces, virement et autre dans la caisse restent des déclarations vendeur. Ils ne constituent pas une confirmation bancaire.
 - Les routes consommateur, organisateur et administration restent à développer.
 
 ## Exemple de création de produit
