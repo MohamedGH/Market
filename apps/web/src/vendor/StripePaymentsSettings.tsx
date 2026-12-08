@@ -61,7 +61,7 @@ export default function StripePaymentsSettings({ token, vendor }: Props) {
     }
   }
 
-  async function createLocation(event: React.FormEvent<HTMLFormElement>) {
+  async function createLocation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError("");
@@ -80,7 +80,7 @@ export default function StripePaymentsSettings({ token, vendor }: Props) {
     }
   }
 
-  async function registerReader(event: React.FormEvent<HTMLFormElement>) {
+  async function registerReader(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError("");

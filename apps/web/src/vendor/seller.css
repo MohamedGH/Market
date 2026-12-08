@@ -32,3 +32,13 @@
 .seller-stripe-ready span{color:#718b74}
 .seller-stripe-help{background:#fff8ee;border-radius:7px;padding:8px 10px}
 @media(max-width:620px){.seller-stripe-form-row{grid-template-columns:1fr}}
+
+.seller-terminal-payment{display:flex;align-items:center;gap:12px;margin:0 0 15px;padding:13px 15px;border:1px solid #e8dfc9;border-radius:10px;background:#fffaf0;color:#6b5938}
+.seller-terminal-payment.is-paid{border-color:#dfece0;background:#f1f8f0;color:#3e7950}
+.seller-terminal-payment.is-failed{border-color:#efccc5;background:#fff5f3;color:#9c4c42}
+.seller-terminal-payment-icon{width:34px;height:34px;flex:none;border-radius:9px;background:#f3ead8;display:grid;place-items:center}
+.seller-terminal-payment-copy{display:grid;gap:4px;flex:1;min-width:0}
+.seller-terminal-payment-copy strong{font-size:10px}
+.seller-terminal-payment-copy span{font-size:9px;line-height:1.55;color:#8f8c7c}
+.seller-terminal-payment.is-paid .seller-terminal-payment-copy span{color:#718b74}
+.seller-terminal-payment.is-failed .seller-terminal-payment-copy span{color:#a17b72}

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class VendorWorkspaceTest extends TestCase
@@ -278,6 +279,76 @@ class VendorWorkspaceTest extends TestCase
 
         $this->assertDatabaseHas('stock_items', ['product_id' => $first['id'], 'quantity' => 3]);
         $this->assertDatabaseHas('stock_items', ['product_id' => $second['id'], 'quantity' => 2]);
+    }
+
+
+    public function test_stripe_status_explains_when_server_credentials_are_missing(): void
+    {
+        $account = $this->registerVendor();
+        config(['services.stripe.secret' => null]);
+
+        $this->withToken($account['token'])
+            ->getJson('/api/vendor/'.$account['vendor_id'].'/payments/stripe/status')
+            ->assertOk()
+            ->assertJsonPath('configured', false)
+            ->assertJsonPath('account', null);
+    }
+
+    public function test_vendor_can_start_stripe_express_onboarding(): void
+    {
+        $account = $this->registerVendor();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+        ]);
+
+        Http::fake([
+            'https://api.stripe.com/v1/accounts' => Http::response([
+                'id' => 'acct_market_test_123',
+                'object' => 'account',
+            ], 200),
+            'https://api.stripe.com/v1/account_links' => Http::response([
+                'url' => 'https://connect.stripe.test/onboarding/session',
+            ], 200),
+        ]);
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/stripe/onboarding')
+            ->assertOk()
+            ->assertJsonPath('url', 'https://connect.stripe.test/onboarding/session');
+
+        $this->assertDatabaseHas('vendors', [
+            'id' => $account['vendor_id'],
+            'stripe_account_id' => 'acct_market_test_123',
+        ]);
+
+        Http::assertSent(function ($request): bool {
+            return $request->url() === 'https://api.stripe.com/v1/accounts'
+                && str_contains($request->body(), 'type=express')
+                && str_contains($request->body(), 'country=FR')
+                && str_contains($request->body(), 'capabilities%5Bcard_payments%5D%5Brequested%5D=true');
+        });
+
+        Http::assertSent(function ($request): bool {
+            return $request->url() === 'https://api.stripe.com/v1/account_links'
+                && str_contains($request->body(), 'type=account_onboarding')
+                && str_contains($request->body(), 'acct_market_test_123');
+        });
+    }
+
+    public function test_terminal_payment_requires_a_stripe_connected_reader(): void
+    {
+        $account = $this->registerVendor();
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', [
+                'items' => [['product_id' => 1, 'quantity' => 1]],
+                'discount_total' => 0,
+                'idempotency_key' => (string) Str::uuid(),
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['terminal']);
     }
 
     public function test_sale_idempotency_prevents_duplicate_stock_decrements(): void
