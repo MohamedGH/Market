@@ -9,7 +9,8 @@ import type { VendorProfile, AuthUser } from "../auth/types";
 import {
   enqueueOfflineOperation, failOfflineOperation, listOfflineOperations,
   loadVendorSnapshot, removeOfflineOperation, retryOfflineOperations,
-  saveVendorSnapshot, type OfflineOperation, type OfflineSalePayload, type OfflineStockPayload,
+  saveVendorSnapshot, type OfflineExpensePayload, type OfflineLossPayload,
+  type OfflineOperation, type OfflineSalePayload, type OfflineStockPayload,
 } from "../offline/offlineQueue";
 
 type Props = { token: string; user: AuthUser; vendor: VendorProfile; onLogout: () => void };
@@ -21,8 +22,9 @@ type StockMovement = { id: number | string; product_id: number; movement_type: s
 type Stock = { product_id: number; name: string; sku: string | null; unit: string; quantity: number; alert_threshold: number; is_low: boolean };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
 type Sale = { id: number | string; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[]; pending?: boolean; syncError?: string };
-type Loss = { id: number; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string } };
-type Expense = { id: number; category: string; label: string; amount: number; spent_on: string };
+type Loss = { id: number | string; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string }; pending?: boolean; syncError?: string };
+type Expense = { id: number | string; category: string; label: string; amount: number; spent_on: string; pending?: boolean; syncError?: string };
+type SaleCartLine = { productId: number; quantity: number };
 type Dashboard = {
   date: string; revenue: number; sales_count: number; average_basket: number; cost_of_goods: number;
   losses_cost: number; expenses: number; estimated_result: number; low_stock_count: number; active_products_count: number;
@@ -70,6 +72,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [modal, setModal] = useState<Modal>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [operationKey, setOperationKey] = useState("");
+  const [saleCart, setSaleCart] = useState<SaleCartLine[]>([]);
+  const [saleDiscount, setSaleDiscount] = useState("0");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -167,7 +171,11 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           const item = byProduct.get(line.product_id);
           if (item) item.quantity = Math.round((item.quantity - line.quantity) * 1000) / 1000;
         }
-      } else {
+      } else if (operation.kind === "loss") {
+        const payload = operation.payload as OfflineLossPayload;
+        const item = byProduct.get(payload.product_id);
+        if (item) item.quantity = Math.round((item.quantity - payload.quantity) * 1000) / 1000;
+      } else if (operation.kind === "stock") {
         const payload = operation.payload as OfflineStockPayload;
         const item = byProduct.get(payload.product_id);
         if (item) item.quantity = Math.round((item.quantity + payload.quantity) * 1000) / 1000;
@@ -190,7 +198,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       .filter((operation) => operation.kind === "sale")
       .map((operation): Sale => {
         const payload = operation.payload as OfflineSalePayload;
-        const total = payload.items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+        const subtotal = payload.items.reduce((sum, item) => sum + Math.round(item.unit_price * item.quantity * 100) / 100, 0);
+        const total = Math.max(0, subtotal - (payload.discount_total ?? 0));
         const firstProduct = products.find((product) => product.id === payload.items[0]?.product_id);
         return {
           id: "local-" + operation.id,
@@ -211,6 +220,43 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       });
     return [...localSales, ...sales].sort((a, b) => b.sold_at.localeCompare(a.sold_at));
   }, [pendingOperations, products, sales]);
+
+  const visibleLosses = useMemo(() => {
+    const localLosses = pendingOperations
+      .filter((operation) => operation.kind === "loss")
+      .map((operation): Loss => {
+        const payload = operation.payload as OfflineLossPayload;
+        return {
+          id: "local-" + operation.id,
+          loss_type: payload.loss_type,
+          quantity: payload.quantity,
+          unit_cost: payload.unit_cost,
+          occurred_at: payload.occurred_at,
+          product: { name: products.find((product) => product.id === payload.product_id)?.name ?? "Produit" },
+          pending: true,
+          syncError: operation.error,
+        };
+      });
+    return [...localLosses, ...losses].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+  }, [losses, pendingOperations, products]);
+
+  const visibleExpenses = useMemo(() => {
+    const localExpenses = pendingOperations
+      .filter((operation) => operation.kind === "expense")
+      .map((operation): Expense => {
+        const payload = operation.payload as OfflineExpensePayload;
+        return {
+          id: "local-" + operation.id,
+          category: payload.category,
+          label: payload.label,
+          amount: payload.amount,
+          spent_on: payload.spent_on,
+          pending: true,
+          syncError: operation.error,
+        };
+      });
+    return [...localExpenses, ...expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
+  }, [expenses, pendingOperations]);
 
   const visibleMovements = useMemo(() => {
     const localMovements = pendingOperations
@@ -243,7 +289,13 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       for (const operation of queued) {
         if (operation.status === "failed") break;
         try {
-          const path = operation.kind === "sale" ? base + "/sales" : base + "/stock/movements";
+          const endpointByKind: Record<OfflineOperation["kind"], string> = {
+            sale: "/sales",
+            stock: "/stock/movements",
+            loss: "/losses",
+            expense: "/expenses",
+          };
+          const path = base + endpointByKind[operation.kind];
           await apiRequest(path, token, {
             method: "POST",
             body: JSON.stringify(operation.payload),
@@ -299,9 +351,60 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
   function openModal(next: Exclude<Modal, null>, product: Product | null = null) {
     setEditingProduct(product);
-    setOperationKey(next === "sale" || next === "stock" || next === "loss" ? crypto.randomUUID() : "");
+    setOperationKey(next === "sale" || next === "stock" || next === "loss" || next === "expense" ? crypto.randomUUID() : "");
+    if (next === "sale") {
+      const firstAvailable = projected.products.find((item) => item.stock_quantity > 0);
+      setSaleCart(firstAvailable ? [{ productId: firstAvailable.id, quantity: 1 }] : []);
+      setSaleDiscount("0");
+    }
     setError("");
     setModal(next);
+  }
+
+  function addSaleCartLine() {
+    const alreadySelected = new Set(saleCart.map((line) => line.productId));
+    const candidate = projected.products.find((item) => item.stock_quantity > 0 && !alreadySelected.has(item.id));
+    if (!candidate) {
+      setError("Tous les produits disponibles sont déjà dans le panier. Modifiez la quantité de leurs lignes.");
+      return;
+    }
+    setSaleCart((current) => [...current, { productId: candidate.id, quantity: 1 }]);
+    setError("");
+  }
+
+  function updateSaleCartLine(index: number, patch: Partial<SaleCartLine>) {
+    setSaleCart((current) => current.map((line, lineIndex) => lineIndex === index ? { ...line, ...patch } : line));
+  }
+
+  const saleSubtotal = saleCart.reduce((sum, line) => {
+    const product = products.find((item) => item.id === line.productId);
+    return sum + (product ? Math.round(Number(product.price) * line.quantity * 100) / 100 : 0);
+  }, 0);
+  const saleTotal = Math.max(0, saleSubtotal - (Number(saleDiscount) || 0));
+
+  function exportSalesCsv() {
+    const csvValue = (value: string | number) => {
+      let text = String(value ?? "");
+      if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replaceAll('"', '""') + '"';
+    };
+    const header = ["Référence", "Date", "Articles", "Paiement", "Total", "Synchronisation"];
+    const rows = visibleSales.map((sale) => [
+      sale.reference,
+      sale.sold_at,
+      sale.items.map((item) => item.label + " x " + item.quantity).join(" | "),
+      sale.payment_method,
+      Number(sale.total).toFixed(2),
+      sale.pending ? (sale.syncError ? "À vérifier" : "En attente") : "Synchronisée",
+    ]);
+    const csv = "\uFEFF" + [header, ...rows].map((row) => row.map(csvValue).join(";")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "market-ventes-" + localDate() + ".csv";
+    anchor.click();
+    URL.revokeObjectURL(url);
   }
 
   async function submitModal(event: FormEvent<HTMLFormElement>) {
@@ -313,32 +416,47 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     const value = (key: string) => String(data.get(key) ?? "").trim();
 
     try {
-      if (modal === "sale" || modal === "stock") {
+      if (modal === "sale" || modal === "stock" || modal === "loss" || modal === "expense") {
         const idempotencyKey = operationKey || crypto.randomUUID();
         let kind: OfflineOperation["kind"];
-        let payload: OfflineSalePayload | OfflineStockPayload;
+        let payload: OfflineOperation["payload"];
 
         if (modal === "sale") {
-          const productId = Number(value("product_id"));
-          const quantity = Number(value("quantity"));
-          const product = products.find((item) => item.id === productId);
-          const available = projected.stock.find((item) => item.product_id === productId)?.quantity ?? 0;
-          if (!product) throw new Error("Le produit sélectionné n'est pas disponible dans le catalogue local.");
-          if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("La quantité doit être positive.");
-          if (quantity > available) throw new Error("Stock local insuffisant : " + available + " " + product.unit + " disponible(s).");
+          if (saleCart.length === 0) throw new Error("Ajoutez au moins un produit à la vente.");
+          const groupedQuantities = new Map<number, number>();
+          for (const line of saleCart) {
+            if (!Number.isFinite(line.quantity) || line.quantity <= 0) throw new Error("Toutes les quantités doivent être positives.");
+            groupedQuantities.set(line.productId, (groupedQuantities.get(line.productId) ?? 0) + line.quantity);
+          }
+          for (const [productId, requestedQuantity] of groupedQuantities) {
+            const available = projected.stock.find((item) => item.product_id === productId)?.quantity ?? 0;
+            const product = products.find((item) => item.id === productId);
+            if (!product) throw new Error("Un produit du panier n'est plus disponible dans le catalogue local.");
+            if (requestedQuantity > available) {
+              throw new Error("Stock insuffisant pour " + product.name + " : " + available + " " + product.unit + " disponible(s).");
+            }
+          }
+          const discount = Number(saleDiscount) || 0;
+          if (!Number.isFinite(discount) || discount < 0 || discount > saleSubtotal) {
+            throw new Error("La remise doit être comprise entre 0 et le sous-total.");
+          }
           kind = "sale";
           payload = {
-            items: [{
-              product_id: productId,
-              quantity,
-              unit_price: Number(product.price),
-              cost_price: Number(product.cost_price),
-            }],
+            items: saleCart.map((line) => {
+              const product = products.find((item) => item.id === line.productId)!;
+              return {
+                product_id: line.productId,
+                quantity: line.quantity,
+                unit_price: Number(product.price),
+                cost_price: Number(product.cost_price),
+              };
+            }),
+            discount_total: Math.round(discount * 100) / 100,
             payment_method: value("payment_method") as OfflineSalePayload["payment_method"],
             sold_at: new Date().toISOString(),
             idempotency_key: idempotencyKey,
-          };
-        } else {
+          } satisfies OfflineSalePayload;
+        } else if (modal === "stock") {
           const productId = Number(value("product_id"));
           const quantity = Number(value("quantity"));
           const movementType = value("movement_type") as OfflineStockPayload["movement_type"];
@@ -355,7 +473,37 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             quantity,
             reason: value("reason") || null,
             idempotency_key: idempotencyKey,
-          };
+          } satisfies OfflineStockPayload;
+        } else if (modal === "loss") {
+          const productId = Number(value("product_id"));
+          const quantity = Number(value("quantity"));
+          const product = products.find((item) => item.id === productId);
+          const available = projected.stock.find((item) => item.product_id === productId)?.quantity ?? 0;
+          const enteredCost = value("unit_cost");
+          if (!product) throw new Error("Le produit sélectionné n'est pas disponible dans le catalogue local.");
+          if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("La quantité perdue doit être positive.");
+          if (quantity > available) throw new Error("Stock insuffisant pour déclarer cette perte.");
+          kind = "loss";
+          payload = {
+            product_id: productId,
+            loss_type: value("loss_type") as OfflineLossPayload["loss_type"],
+            quantity,
+            unit_cost: enteredCost ? Number(enteredCost) : Number(product.cost_price),
+            notes: value("notes") || null,
+            occurred_at: new Date().toISOString(),
+            idempotency_key: idempotencyKey,
+          } satisfies OfflineLossPayload;
+        } else {
+          const amount = Number(value("amount"));
+          if (!Number.isFinite(amount) || amount <= 0) throw new Error("Le montant de la dépense doit être positif.");
+          kind = "expense";
+          payload = {
+            category: value("category"),
+            label: value("label"),
+            amount,
+            spent_on: value("spent_on"),
+            idempotency_key: idempotencyKey,
+          } satisfies OfflineExpensePayload;
         }
 
         await enqueueOfflineOperation({
@@ -369,6 +517,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         setPendingOperations(await listOfflineOperations(vendor.id));
         setModal(null);
         setEditingProduct(null);
+        if (modal === "sale") setSaleCart([]);
         await syncQueue();
         return;
       }
@@ -393,32 +542,6 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         } else {
           await apiRequest(base + "/products", token, { method: "POST", body: JSON.stringify(payload) });
         }
-      }
-
-      if (modal === "loss") {
-        await apiRequest(base + "/losses", token, {
-          method: "POST",
-          body: JSON.stringify({
-            product_id: Number(value("product_id")),
-            loss_type: value("loss_type"),
-            quantity: Number(value("quantity")),
-            unit_cost: value("unit_cost") ? Number(value("unit_cost")) : null,
-            notes: value("notes") || null,
-            idempotency_key: operationKey,
-          }),
-        });
-      }
-
-      if (modal === "expense") {
-        await apiRequest(base + "/expenses", token, {
-          method: "POST",
-          body: JSON.stringify({
-            category: value("category"),
-            label: value("label"),
-            amount: Number(value("amount")),
-            spent_on: value("spent_on"),
-          }),
-        });
       }
 
       setModal(null);
@@ -477,7 +600,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
         <div className="seller-content">
           {(offline || pendingOperations.length > 0 || syncing) && <div className={offline ? "seller-offline-banner is-offline" : "seller-offline-banner"} role="status">
-            <div><strong>{offline ? "Mode hors connexion" : syncing ? "Synchronisation en cours" : "Opérations à synchroniser"}</strong><span>{pendingOperations.length} opération(s) conservée(s) sur cet appareil. Les ventes et les mouvements seront envoyés automatiquement dès que le réseau sera rétabli.</span></div>
+            <div><strong>{offline ? "Mode hors connexion" : syncing ? "Synchronisation en cours" : "Opérations à synchroniser"}</strong><span>{pendingOperations.length} opération(s) conservée(s) sur cet appareil. Ventes, stocks, pertes et dépenses seront envoyés automatiquement dès le retour du réseau.</span></div>
             {pendingOperations.some((operation) => operation.status === "failed") && <button className="seller-secondary" onClick={() => void retrySynchronization()}>Réessayer</button>}
             {!offline && pendingOperations.length > 0 && !syncing && <button className="seller-secondary" onClick={() => void syncQueue()}>Synchroniser</button>}
           </div>}
@@ -528,18 +651,18 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           </section>}
 
           {!loading && view === "sales" && <section className="seller-panel">
-            <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions</p></div><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div>
+            <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions, y compris les ventes locales en attente</p></div><div className="seller-heading-actions"><button className="seller-secondary" onClick={exportSalesCsv}><Receipt size={14} /> Exporter CSV</button><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div></div>
             {visibleSales.length ? <div className="seller-table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>DATE</th><th>ARTICLES</th><th>PAIEMENT</th><th>TOTAL</th></tr></thead><tbody>{visibleSales.map((sale) => <tr key={sale.id}><td className="seller-code">{sale.reference}{sale.pending && <small>{sale.syncError ?? "Stocké sur cet appareil"}</small>}</td><td>{formatDate(sale.sold_at)}</td><td>{sale.items?.map((item) => item.label + " × " + item.quantity).join(", ") || "—"}</td><td>{sale.payment_method}</td><td className="seller-amount">{currency(sale.total)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune vente pour le moment" description="Les ventes enregistrées apparaîtront ici." action={<button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Enregistrer une vente</button>} />}
           </section>}
 
           {!loading && view === "losses" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Pertes et invendus</h2><p>Les quantités perdues sont automatiquement retirées du stock.</p></div><button className="seller-primary" onClick={() => openModal("loss")}><Plus size={15} /> Déclarer une perte</button></div>
-            {losses.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>MOTIF</th><th>QUANTITÉ</th><th>COÛT ESTIMÉ</th></tr></thead><tbody>{losses.map((loss) => <tr key={loss.id}><td>{formatDate(loss.occurred_at)}</td><td>{loss.product?.name || "Produit"}</td><td>{loss.loss_type}</td><td>{loss.quantity}</td><td className="seller-amount">{currency(Number(loss.quantity) * Number(loss.unit_cost))}</td></tr>)}</tbody></table></div> : <Empty title="Aucune perte déclarée" description="Déclarez les invendus, produits abîmés ou détériorés pour mesurer leur coût réel." />}
+            {visibleLosses.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>MOTIF</th><th>QUANTITÉ</th><th>COÛT ESTIMÉ</th></tr></thead><tbody>{visibleLosses.map((loss) => <tr key={loss.id}><td>{formatDate(loss.occurred_at)}{loss.pending && <small>{loss.syncError ?? "En attente de synchronisation"}</small>}</td><td>{loss.product?.name || "Produit"}</td><td>{loss.loss_type}</td><td>{loss.quantity}</td><td className="seller-amount">{currency(Number(loss.quantity) * Number(loss.unit_cost))}</td></tr>)}</tbody></table></div> : <Empty title="Aucune perte déclarée" description="Déclarez les invendus, produits abîmés ou détériorés pour mesurer leur coût réel." />}
           </section>}
 
           {!loading && view === "expenses" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Dépenses professionnelles</h2><p>Frais d'emplacement, transport, approvisionnement et autres charges.</p></div><button className="seller-primary" onClick={() => openModal("expense")}><Plus size={15} /> Ajouter une dépense</button></div>
-            {expenses.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>CATÉGORIE</th><th>LIBELLÉ</th><th>MONTANT</th></tr></thead><tbody>{expenses.map((expense) => <tr key={expense.id}><td>{expense.spent_on}</td><td>{expense.category}</td><td>{expense.label}</td><td className="seller-amount">{currency(expense.amount)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune dépense saisie" description="Ajoutez vos frais pour calculer un résultat plus représentatif de chaque journée." />}
+            {visibleExpenses.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>CATÉGORIE</th><th>LIBELLÉ</th><th>MONTANT</th></tr></thead><tbody>{visibleExpenses.map((expense) => <tr key={expense.id}><td>{expense.spent_on}{expense.pending && <small>{expense.syncError ?? "En attente de synchronisation"}</small>}</td><td>{expense.category}</td><td>{expense.label}</td><td className="seller-amount">{currency(expense.amount)}</td></tr>)}</tbody></table></div> : <Empty title="Aucune dépense saisie" description="Ajoutez vos frais pour calculer un résultat plus représentatif de chaque journée." />}
           </section>}
 
           {!loading && view === "profitability" && dashboard && <section className="seller-panel">
@@ -559,7 +682,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
       {modal && <div className="seller-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setModal(null); }}>
         <form className="seller-modal" onSubmit={submitModal}>
-          <div className="seller-modal-heading"><div><span>GESTION DU COMMERCE</span><h2>{modal === "product" ? (editingProduct ? "Modifier le produit" : "Ajouter un produit") : modal === "sale" ? "Enregistrer une vente" : modal === "stock" ? "Mouvement de stock" : modal === "loss" ? "Déclarer une perte" : "Ajouter une dépense"}</h2></div><button type="button" onClick={() => setModal(null)} disabled={busy} aria-label="Fermer"><X size={18} /></button></div>
+          <div className="seller-modal-heading"><div><span>GESTION DU COMMERCE</span><h2>{modal === "product" ? (editingProduct ? "Modifier le produit" : "Ajouter un produit") : modal === "sale" ? "Enregistrer une vente" : modal === "stock" ? "Mouvement de stock" : modal === "loss" ? "Déclarer une perte" : "Ajouter une dépense"}</h2></div><button type="button" onClick={() => { if (!busy) setModal(null); }} disabled={busy} aria-label="Fermer"><X size={18} /></button></div>
 
           {modal === "product" && <>
             <div className="seller-form-grid"><label>Nom du produit<input name="name" defaultValue={editingProduct?.name ?? ""} required maxLength={160} /></label><label>Référence / SKU<input name="sku" defaultValue={editingProduct?.sku ?? ""} maxLength={80} /></label><label>Catégorie<input name="category" defaultValue={editingProduct?.category ?? ""} maxLength={100} /></label><label>Unité<select name="unit" defaultValue={editingProduct?.unit ?? "piece"}><option value="piece">Pièce</option><option value="kg">Kilogramme</option><option value="100g">100 grammes</option><option value="liter">Litre</option><option value="lot">Lot</option><option value="barquette">Barquette</option><option value="botte">Botte</option><option value="boite">Boîte</option><option value="pot">Pot</option><option value="pack">Pack</option></select></label><label>Prix de vente (€)<input name="price" type="number" step="0.01" min="0.01" defaultValue={editingProduct?.price ?? ""} required /></label><label>Coût d'achat unitaire (€)<input name="cost_price" type="number" step="0.01" min="0" defaultValue={editingProduct?.cost_price ?? 0} required /></label>
@@ -568,7 +691,40 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
             <label className="seller-checkbox"><input type="checkbox" name="is_published" defaultChecked={editingProduct?.is_published ?? false} /> Publier ce produit dans la vitrine consommateur</label>
           </>}
 
-          {modal === "sale" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{products.filter((product) => (projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity) > 0).map((product) => <option key={product.id} value={product.id}>{product.name} · {currency(product.price)} / {product.unit} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity}</option>)}</select></label><label>Quantité<input name="quantity" type="number" min="0.001" step="0.001" defaultValue="1" required /></label><label>Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte (saisie manuelle)</option><option value="transfer">Virement</option><option value="other">Autre</option></select></label><p className="seller-modal-note span-two">Le prix est repris du catalogue. Cette saisie enregistre un règlement déclaré par le vendeur ; aucun terminal bancaire n'est connecté.</p></div>}
+          {modal === "sale" && <>
+            <div className="seller-cart-toolbar"><strong>Articles de la vente</strong><button type="button" className="seller-secondary" onClick={addSaleCartLine}><Plus size={14} /> Ajouter un produit</button></div>
+            <div className="seller-cart-list">
+              {saleCart.map((line, index) => {
+                const product = products.find((item) => item.id === line.productId);
+                const available = projected.stock.find((item) => item.product_id === line.productId)?.quantity ?? 0;
+                const lineTotal = product ? Math.round(Number(product.price) * line.quantity * 100) / 100 : 0;
+                return <div className="seller-cart-line" key={index}>
+                  <label className="seller-cart-product">Produit
+                    <select value={line.productId} onChange={(event) => updateSaleCartLine(index, { productId: Number(event.target.value) })}>
+                      {products.filter((item) => {
+                        const quantity = projected.stock.find((stockItem) => stockItem.product_id === item.id)?.quantity ?? 0;
+                        return quantity > 0 || item.id === line.productId;
+                      }).map((item) => <option key={item.id} value={item.id}>{item.name} · {currency(item.price)}</option>)}
+                    </select>
+                    <small>Disponible : {available} {product?.unit ?? ""}</small>
+                  </label>
+                  <label className="seller-cart-quantity">Quantité
+                    <input type="number" min="0.001" step="0.001" value={line.quantity} onChange={(event) => updateSaleCartLine(index, { quantity: Number(event.target.value) })} />
+                  </label>
+                  <strong className="seller-cart-line-total">{currency(lineTotal)}</strong>
+                  <button type="button" className="seller-cart-remove" onClick={() => setSaleCart((current) => current.filter((_, lineIndex) => lineIndex !== index))} aria-label="Retirer ce produit"><X size={15} /></button>
+                </div>;
+              })}
+              {saleCart.length === 0 && <p className="seller-modal-note">Aucun produit dans la vente. Ajoutez un article pour continuer.</p>}
+            </div>
+            <div className="seller-cart-summary">
+              <label>Remise sur la vente (€)<input type="number" min="0" max={saleSubtotal.toFixed(2)} step="0.01" value={saleDiscount} onChange={(event) => setSaleDiscount(event.target.value)} /></label>
+              <div><span>Sous-total</span><strong>{currency(saleSubtotal)}</strong></div>
+              <div className="seller-cart-grand-total"><span>Total à encaisser</span><strong>{currency(saleTotal)}</strong></div>
+            </div>
+            <label className="seller-cart-payment">Moyen de paiement<select name="payment_method"><option value="cash">Espèces</option><option value="card">Carte (saisie manuelle)</option><option value="transfer">Virement</option><option value="other">Autre</option></select></label>
+            <p className="seller-modal-note">Chaque article reprend son prix et son coût d'achat actuels. La vente complète est enregistrée en une seule opération, même hors connexion. Aucun terminal bancaire n'est connecté.</p>
+          </>}
 
           {modal === "stock" && <div className="seller-form-grid"><label className="span-two">Produit<select name="product_id" required defaultValue=""><option value="" disabled>Choisir un produit</option>{projected.products.map((product) => <option key={product.id} value={product.id}>{product.name} · stock {projected.products.find((item) => item.id === product.id)?.stock_quantity ?? product.stock_quantity} {product.unit}</option>)}</select></label><label>Type de mouvement<select name="movement_type"><option value="receipt">Entrée de stock</option><option value="adjustment">Ajustement (+ ou −)</option></select></label><label>Quantité<input name="quantity" type="number" step="0.001" defaultValue="1" required /></label><label className="span-two">Motif<input name="reason" placeholder="Réapprovisionnement, correction…" maxLength={120} /></label><p className="seller-modal-note span-two">Une sortie ne peut pas faire passer le stock sous zéro. Les mouvements restent historisés.</p></div>}
 
