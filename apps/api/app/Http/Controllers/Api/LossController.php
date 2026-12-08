@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Models\StockItem;
 use App\Models\StockMovement;
 use App\Models\Vendor;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +36,7 @@ class LossController extends VendorController
             'unit_cost' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'idempotency_key' => ['required', 'uuid'],
+            'occurred_at' => ['nullable', 'date'],
         ]);
 
         $product = $vendor->products()->whereKey($data['product_id'])->where('is_active', true)->firstOrFail();
@@ -43,7 +45,9 @@ class LossController extends VendorController
             return response()->json(['data' => $existing, 'duplicate' => true]);
         }
 
-        $loss = DB::transaction(function () use ($vendor, $product, $data): Loss {
+        $occurredAt = isset($data['occurred_at']) ? Carbon::parse($data['occurred_at']) : now();
+
+        $loss = DB::transaction(function () use ($vendor, $product, $data, $occurredAt): Loss {
             $stock = StockItem::query()
                 ->where('product_id', $product->id)
                 ->where('location_type', 'vendor')
@@ -63,7 +67,7 @@ class LossController extends VendorController
                 'unit_cost' => $unitCost,
                 'notes' => $data['notes'] ?? null,
                 'idempotency_key' => $data['idempotency_key'],
-                'occurred_at' => now(),
+                'occurred_at' => $occurredAt,
             ]);
 
             $stock->update(['quantity' => round((float) $stock->quantity - (float) $data['quantity'], 3)]);
@@ -75,7 +79,7 @@ class LossController extends VendorController
                 'quantity' => -$data['quantity'],
                 'reason' => 'Perte '.$loss->loss_type,
                 'idempotency_key' => (string) Str::uuid(),
-                'occurred_at' => now(),
+                'occurred_at' => $occurredAt,
             ]);
 
             return $loss->load('product:id,name,unit');

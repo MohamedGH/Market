@@ -26,7 +26,18 @@ class ExpenseController extends VendorController
             'label' => ['required', 'string', 'max:160'],
             'amount' => ['required', 'numeric', 'gt:0', 'max:99999999'],
             'spent_on' => ['required', 'date'],
+            'idempotency_key' => ['nullable', 'uuid'],
         ]);
+
+        if (! empty($data['idempotency_key'])) {
+            $existing = $vendor->expenses()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->first();
+
+            if ($existing) {
+                return response()->json(['data' => $existing, 'duplicate' => true]);
+            }
+        }
 
         $expense = $vendor->expenses()->create($data);
 

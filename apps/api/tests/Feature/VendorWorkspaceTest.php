@@ -188,6 +188,98 @@ class VendorWorkspaceTest extends TestCase
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 7]);
     }
 
+
+    public function test_offline_expense_sync_is_idempotent(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $key = (string) Str::uuid();
+        $payload = [
+            'category' => 'Transport',
+            'label' => 'Carburant du marché',
+            'amount' => 18.40,
+            'spent_on' => '2026-12-08',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', $payload)
+            ->assertCreated()->assertJsonPath('data.amount', '18.40');
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', $payload)
+            ->assertOk()->assertJsonPath('duplicate', true);
+
+        $this->assertDatabaseCount('expenses', 1);
+    }
+
+    public function test_offline_loss_keeps_the_original_occurrence_time_and_does_not_repeat_stock_deduction(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Salades',
+            'price' => 2.00,
+            'cost_price' => 0.60,
+            'unit' => 'piece',
+            'initial_stock' => 6,
+        ])->assertCreated()->json('data');
+        $key = (string) Str::uuid();
+        $payload = [
+            'product_id' => $product['id'],
+            'loss_type' => 'unsold',
+            'quantity' => 2,
+            'unit_cost' => 0.60,
+            'notes' => 'Invendus en fin de marché',
+            'occurred_at' => '2026-12-08T14:15:00.000Z',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', $payload)->assertCreated();
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', $payload)
+            ->assertCreated()->assertJsonPath('duplicate', true);
+
+        $this->assertDatabaseCount('losses', 1);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
+        $this->assertDatabaseHas('losses', [
+            'idempotency_key' => $key,
+            'occurred_at' => '2026-12-08 14:15:00',
+        ]);
+    }
+
+    public function test_multi_item_sale_uses_each_item_price_and_updates_all_stock_items(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $first = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Pommes',
+            'price' => 3.00,
+            'cost_price' => 1.00,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+        $second = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Poires',
+            'price' => 4.00,
+            'cost_price' => 1.50,
+            'unit' => 'kg',
+            'initial_stock' => 3,
+        ])->assertCreated()->json('data');
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+            'items' => [
+                ['product_id' => $first['id'], 'quantity' => 2, 'unit_price' => 2.80, 'cost_price' => 0.90],
+                ['product_id' => $second['id'], 'quantity' => 1, 'unit_price' => 3.80, 'cost_price' => 1.40],
+            ],
+            'discount_total' => 0.60,
+            'payment_method' => 'cash',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()
+            ->assertJsonPath('data.subtotal', '9.40')
+            ->assertJsonPath('data.total', '8.80')
+            ->assertJsonCount(2, 'data.items');
+
+        $this->assertDatabaseHas('stock_items', ['product_id' => $first['id'], 'quantity' => 3]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $second['id'], 'quantity' => 2]);
+    }
+
     public function test_sale_idempotency_prevents_duplicate_stock_decrements(): void
     {
         $account = $this->registerVendor();

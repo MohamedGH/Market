@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class Expense extends Model
 {
     protected $fillable = [
-        'vendor_id', 'market_id', 'category', 'label', 'amount', 'spent_on',
+        'vendor_id', 'market_id', 'category', 'label', 'amount', 'spent_on', 'idempotency_key',
     ];
 
     protected function casts(): array
