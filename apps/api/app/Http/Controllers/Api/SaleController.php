@@ -66,14 +66,15 @@ class SaleController extends VendorController
                 /** @var Product $product */
                 $product = $products->get($line['product_id']);
                 $quantity = (float) $line['quantity'];
-                $lineTotal = round((float) $product->price * $quantity, 2);
+                // Offline sales carry the price observed by the seller at checkout time.
+                // Online clients may omit it and keep using the authoritative catalog price.
+                $unitPrice = isset($line['unit_price']) ? (float) $line['unit_price'] : (float) $product->price;
+                $lineTotal = round($unitPrice * $quantity, 2);
                 $subtotal += $lineTotal;
                 $preparedItems[] = [
                     'product' => $product,
                     'quantity' => $quantity,
-                    // Offline sales carry the price observed by the seller at checkout time.
-                    // Online clients may omit it and keep using the authoritative catalog price.
-                    'unit_price' => isset($line['unit_price']) ? (float) $line['unit_price'] : (float) $product->price,
+                    'unit_price' => $unitPrice,
                     'cost_price' => (float) $product->cost_price,
                     'line_total' => $lineTotal,
                 ];
