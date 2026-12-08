@@ -121,7 +121,6 @@ docs/
 ## Étapes à venir
 
 - Sessions de caisse, tickets, remboursements et clôtures de caisse.
-- Sessions de caisse, tickets, remboursements et clôtures de caisse.
 - Commandes et paiements marketplace.
 - Espace consommateur, organisateur et administration connectés.
 - Fidélité, notifications, cartes et fonctions IA.
