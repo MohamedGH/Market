@@ -117,7 +117,7 @@ class MarketplaceCheckoutTest extends TestCase
 
         Http::assertSent(function ($request): bool {
             return $request->url() === 'https://api.stripe.com/v1/checkout/sessions'
-                && str_contains($request->body(), 'transfer_data%5Bdestination%5D=acct_market_checkout_test')
+                && str_contains($request->body(), 'payment_intent_data%5Btransfer_data%5D%5Bdestination%5D=acct_market_checkout_test')
                 && str_contains($request->body(), 'application_fee_amount%5D=90')
                 && str_contains($request->body(), 'unit_amount%5D=900')
                 && str_contains($request->body(), 'customer_email=alex%40example.test');
