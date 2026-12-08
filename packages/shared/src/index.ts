@@ -3,7 +3,7 @@ export type UserRole = "vendor" | "consumer" | "organizer" | "admin";
 export type Money = { amount: number; currency: "EUR" };
 
 export type MarketSummary = {
-  id: string;
+  id: number;
   name: string;
   city: string;
   address: string;
@@ -12,8 +12,8 @@ export type MarketSummary = {
 };
 
 export type ProductSummary = {
-  id: string;
-  vendorId: string;
+  id: number;
+  vendorId: number;
   name: string;
   category: string;
   price: Money;

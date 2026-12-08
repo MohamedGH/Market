@@ -35,5 +35,10 @@ jobs:
         with:
           php-version: '8.3'
           tools: composer:v2
+          extensions: mbstring, pdo_sqlite
       - run: composer validate --strict --no-check-publish
+        working-directory: apps/api
+      - run: composer install --no-interaction --prefer-dist --no-progress
+        working-directory: apps/api
+      - run: php artisan test
         working-directory: apps/api
