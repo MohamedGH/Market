@@ -22,7 +22,7 @@ La boutique consommateur /shop est connectée au catalogue, aux commandes et aux
 ## Stack
 
 - Frontend : React 19, TypeScript, Vite 8.
-- API : Laravel 13, PHP 8.3+ et Laravel Sanctum.
+- API : Laravel 13, PHP 8.4 (conteneur Docker) et Laravel Sanctum.
 - Données : PostgreSQL (PostGIS prêt pour les données géographiques).
 - Cache et files : Redis.
 - Recherche : Meilisearch.
@@ -49,7 +49,7 @@ if (!(Test-Path "apps/api/.env")) {
 }
 ~~~
 
-Le fichier `apps/api/.env` est configuré pour Docker Compose : Laravel contacte PostgreSQL sur `postgres:5432` et Redis sur `redis:6379`. Depuis Windows, le frontend utilise l'API publiée sur `http://127.0.0.1:8000/api`.
+Le fichier `apps/api/.env` est configuré pour Docker Compose : Laravel contacte PostgreSQL sur `postgres:5432` et Redis sur `redis:6379`. Si tu réutilises un ancien fichier `apps/api/.env`, vérifie ces deux valeurs ; le service API force également ces noms d'hôtes dans son environnement Docker. Depuis Windows, le frontend utilise l'API publiée sur `http://127.0.0.1:8000/api`.
 
 ### 2. Construire l'image PHP 8.4 et démarrer les services de données
 
