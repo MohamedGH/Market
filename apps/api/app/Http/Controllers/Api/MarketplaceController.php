@@ -18,14 +18,11 @@ class MarketplaceController extends VendorController
 
         $products = Product::query()
             ->with([
-                'vendor:id,business_name,slug,city,stripe_account_id,stripe_charges_enabled',
+                'vendor:id,business_name,slug,city,stripe_account_id,stripe_charges_enabled,stripe_payouts_enabled',
                 'stockItems' => fn ($query) => $query->where('location_type', 'vendor'),
             ])
             ->where('is_active', true)
             ->where('is_published', true)
-            ->whereHas('vendor', fn ($query) => $query
-                ->whereNotNull('stripe_account_id')
-                ->where('stripe_charges_enabled', true))
             ->when($term !== '', fn ($query) => $query->where(function ($subQuery) use ($term): void {
                 $like = '%'.mb_strtolower($term).'%';
                 $subQuery->whereRaw('LOWER(name) LIKE ?', [$like])
@@ -67,6 +64,7 @@ class MarketplaceController extends VendorController
                         'name' => $product->vendor->business_name,
                         'slug' => $product->vendor->slug,
                         'city' => $product->vendor->city,
+                        'checkout_enabled' => (bool) ($product->vendor->stripe_account_id && $product->vendor->stripe_charges_enabled && $product->vendor->stripe_payouts_enabled),
                     ],
                 ];
             })->values(),
