@@ -69,3 +69,82 @@
 .marketplace-hero-art::before {
   content:"";position:absolute;inset:-13px;border:1px solid rgba(255,255,255,.16);border-radius:inherit;
 }
+
+
+/* DESIGN PASS 2/4 — product discovery and seller cards */
+.marketplace-layout {
+  width:min(1320px,calc(100% - 48px));
+  grid-template-columns:minmax(0,1.72fr) minmax(300px,.78fr);
+  gap:25px;margin-bottom:48px;
+}
+.marketplace-section-heading {align-items:end;margin-bottom:19px}
+.marketplace-section-heading h2 {font-size:23px;letter-spacing:-.8px;margin-top:7px}
+.marketplace-count {
+  padding:8px 11px;border:1px solid #e6ede4;border-radius:999px;
+  background:rgba(255,255,255,.82);color:#68796b;
+}
+.marketplace-vendor-section {
+  padding:20px;margin-bottom:17px;border-color:#e6ece4;border-radius:18px;
+  box-shadow:0 5px 20px rgba(29,55,34,.035);
+  transition:border-color .2s ease,box-shadow .2s ease,transform .2s ease;
+}
+.marketplace-vendor-section:hover {
+  border-color:#d6e4d5;box-shadow:0 12px 30px rgba(29,55,34,.07);transform:translateY(-1px);
+}
+.marketplace-vendor-heading {gap:12px;margin-bottom:17px}
+.marketplace-vendor-avatar {
+  width:42px;height:42px;border-radius:13px;
+  background:linear-gradient(145deg,#edf6eb,#dfeddf);box-shadow:inset 0 1px 0 #fff;
+}
+.marketplace-vendor-heading h3 {font-size:14px;letter-spacing:-.2px}
+.marketplace-vendor-heading p {font-size:11px}
+.marketplace-vendor-heading>span {
+  padding:6px 9px;border-radius:999px;background:#f5f8f3;color:#758477;
+}
+.marketplace-product-grid {gap:13px}
+.marketplace-product-card {
+  position:relative;min-width:0;border-color:#e9eee7;border-radius:13px;background:#fff;
+  transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease;
+}
+.marketplace-product-card:hover {
+  transform:translateY(-3px);border-color:#cbdcc9;box-shadow:0 12px 25px rgba(32,67,39,.08);
+}
+.marketplace-product-art {
+  position:relative;isolation:isolate;height:112px;overflow:hidden;color:#477d50;
+  background:radial-gradient(circle at 70% 22%,rgba(255,255,255,.8),transparent 25%),linear-gradient(140deg,#eff5e9,#e2eddf);
+}
+.marketplace-product-card:nth-child(3n + 2) .marketplace-product-art {
+  color:#9a7646;background:radial-gradient(circle at 70% 22%,rgba(255,255,255,.8),transparent 25%),linear-gradient(140deg,#f6f0e5,#eee5d5);
+}
+.marketplace-product-card:nth-child(3n) .marketplace-product-art {
+  color:#64869a;background:radial-gradient(circle at 70% 22%,rgba(255,255,255,.8),transparent 25%),linear-gradient(140deg,#edf3f5,#dfeaec);
+}
+.marketplace-product-art::before {
+  content:"";position:absolute;width:118px;height:118px;border:1px solid currentColor;border-radius:50%;
+  opacity:.10;right:-17px;bottom:-73px;
+  box-shadow:0 0 0 15px rgba(255,255,255,.16),0 0 0 31px rgba(255,255,255,.12);
+}
+.marketplace-product-art svg {
+  position:relative;z-index:1;width:42px;height:42px;padding:9px;
+  border:1px solid rgba(255,255,255,.8);border-radius:14px;background:rgba(255,255,255,.58);
+  filter:drop-shadow(0 5px 9px rgba(39,67,43,.08));
+}
+.marketplace-product-body {padding:14px}
+.marketplace-product-category {
+  display:inline-flex;padding:4px 7px;border-radius:999px;background:#f4f7f1;
+  color:#728475;font-size:9px;font-weight:700;
+}
+.marketplace-product-card h4 {font-size:14px;letter-spacing:-.2px;margin:8px 0 6px}
+.marketplace-product-card p {font-size:10px;line-height:1.55;color:#7d897e;min-height:31px}
+.marketplace-product-price {font-size:18px;letter-spacing:-.4px;color:#20583a;margin:11px 0}
+.marketplace-product-price small {font-size:10px}
+.marketplace-product-card-footer {gap:8px;padding-top:11px}
+.marketplace-product-card-footer>small {font-size:9px}
+.marketplace-quantity {gap:8px}
+.marketplace-quantity button {
+  width:29px;height:29px;border-radius:9px;border-color:#dfe9dc;background:#f7faf6;
+  transition:background .16s ease,transform .16s ease;
+}
+.marketplace-quantity button:not(:disabled):hover {background:#eaf4e9;transform:scale(1.05)}
+.marketplace-quantity strong {font-size:11px;min-width:16px}
+.marketplace-quantity button:disabled {opacity:.36}
