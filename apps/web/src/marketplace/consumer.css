@@ -148,3 +148,74 @@
 .marketplace-quantity button:not(:disabled):hover {background:#eaf4e9;transform:scale(1.05)}
 .marketplace-quantity strong {font-size:11px;min-width:16px}
 .marketplace-quantity button:disabled {opacity:.36}
+
+
+/* DESIGN PASS 3/4 — cart, checkout and payment feedback */
+.marketplace-vendor-checkout {
+  margin-top:17px;padding:15px;border:1px solid #e7eee5;border-radius:12px;
+  background:linear-gradient(100deg,#f7faf5,#f1f7ef);
+}
+.marketplace-vendor-checkout small {font-size:10px;color:#758476}
+.marketplace-vendor-checkout strong {font-size:13px}
+.marketplace-vendor-checkout button {
+  min-height:42px;padding:0 16px;border-radius:10px;
+  background:linear-gradient(135deg,#286d45,#1f5a39);
+  box-shadow:0 5px 12px rgba(34,99,61,.16);
+  transition:transform .18s ease,box-shadow .18s ease,background .18s ease;
+}
+.marketplace-vendor-checkout button:not(:disabled):hover {
+  transform:translateY(-1px);box-shadow:0 8px 18px rgba(34,99,61,.22);
+  background:linear-gradient(135deg,#317c4f,#205d3b);
+}
+.marketplace-vendor-checkout button:disabled {filter:saturate(.6)}
+.marketplace-checkout-panel {
+  top:94px;overflow:hidden;padding:23px;border-color:#e2eae0;border-radius:18px;
+  box-shadow:0 14px 38px rgba(31,60,37,.08);
+}
+.marketplace-checkout-panel::before {
+  content:"";display:block;height:4px;position:absolute;top:0;left:0;right:0;
+  background:linear-gradient(90deg,#7ead75,#276a43,#d0a76d);
+}
+.marketplace-checkout-panel h2 {font-size:20px;letter-spacing:-.6px}
+.marketplace-checkout-panel>p {font-size:11px;line-height:1.65}
+.marketplace-checkout-panel label {font-size:11px;gap:7px;margin-bottom:14px}
+.marketplace-checkout-panel input {
+  height:45px;border-color:#dfe8dc;border-radius:10px;padding:0 13px;
+  background:#fbfcfa;font-size:12px;
+  transition:border-color .18s ease,box-shadow .18s ease,background .18s ease;
+}
+.marketplace-checkout-panel input:focus {
+  border-color:#75a57a;background:#fff;box-shadow:0 0 0 4px rgba(74,137,83,.12);
+}
+.marketplace-checkout-summary {
+  gap:12px;padding:16px 0;margin:15px 0;font-size:11px;
+}
+.marketplace-checkout-summary strong {font-size:12px}
+.marketplace-checkout-summary strong:last-child {font-size:20px;letter-spacing:-.5px;color:#20583a}
+.marketplace-security-note {
+  padding:11px;border:1px solid #e6eee4;border-radius:10px;background:#f8fbf7;font-size:10px;
+}
+.marketplace-security-note svg {width:18px;height:18px}
+.marketplace-separate-note {font-size:10px;line-height:1.6;border-radius:10px}
+.marketplace-secondary {
+  min-height:39px;border-radius:9px;
+  transition:border-color .16s ease,background .16s ease,color .16s ease;
+}
+.marketplace-secondary:hover {color:#20583a;border-color:#c9dbc8;background:#f8fbf7}
+.marketplace-clear-cart {margin-top:15px}
+.marketplace-alert {border-radius:11px;padding:13px 15px;font-size:11px}
+.marketplace-loading,.marketplace-empty {
+  border-radius:16px;box-shadow:0 5px 18px rgba(31,60,37,.035);
+}
+.marketplace-empty {padding:42px 25px}
+.marketplace-empty>svg {width:36px;height:36px}
+.marketplace-empty h3 {font-size:16px}
+.marketplace-empty p {font-size:11px}
+.marketplace-order-status {
+  border-radius:15px;padding:19px;box-shadow:0 8px 23px rgba(43,94,52,.055);
+}
+.marketplace-order-status h3 {font-size:16px}
+.marketplace-order-status li {padding:9px 0;font-size:11px}
+.marketplace-order-total {font-size:12px}
+.marketplace-order-total strong {font-size:17px}
+.marketplace-footer {padding:22px 18px;font-size:10px;color:#849186}
