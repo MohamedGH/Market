@@ -30,37 +30,82 @@ La boutique consommateur /shop est connectée au catalogue, aux commandes et aux
 
 ## Installation locale — Windows / PowerShell
 
-Prérequis : Git, Node.js 22+, pnpm 10+, PHP 8.3+, Composer 2 et Docker Desktop.
+Prérequis sur Windows : Docker Desktop (moteur Linux démarré), Git, Node.js 22.12+ et Corepack. **PHP et Composer ne sont pas à installer sur Windows** : PHP 8.4, Composer 2 et les extensions nécessaires sont fournis par l'image Docker de l'API.
+
+### 1. Préparer le dépôt et les fichiers d'environnement
 
 À la racine du dépôt :
 
 ~~~powershell
 corepack enable
+corepack prepare pnpm@10.8.1 --activate
 pnpm install
-Copy-Item .env.example .env
-docker compose up -d postgres redis meilisearch
+
+if (!(Test-Path ".env")) {
+    Copy-Item ".env.example" ".env"
+}
+if (!(Test-Path "apps/api/.env")) {
+    Copy-Item "apps/api/.env.example" "apps/api/.env"
+}
 ~~~
 
-Configurer ensuite l'API :
+Le fichier `apps/api/.env` est configuré pour Docker Compose : Laravel contacte PostgreSQL sur `postgres:5432` et Redis sur `redis:6379`. Depuis Windows, le frontend utilise l'API publiée sur `http://127.0.0.1:8000/api`.
+
+### 2. Construire l'image PHP 8.4 et démarrer les services de données
 
 ~~~powershell
-cd apps/api
-Copy-Item .env.example .env
-composer install
-php artisan key:generate
-php artisan migrate --seed
-php artisan serve
+docker compose build api
+docker compose up -d postgres redis meilisearch
+docker compose ps
 ~~~
 
-Dans un deuxième terminal, à la racine :
+Le premier build installe PHP 8.4, Composer 2 et les extensions PHP requises, notamment `pdo_pgsql`, `pdo_sqlite`, `redis`, `curl`, `intl`, `mbstring` et `zip`.
+
+### 3. Installer Laravel dans le conteneur
+
+~~~powershell
+docker compose run --rm --no-deps api composer install --no-interaction --prefer-dist
+docker compose run --rm --no-deps api php artisan key:generate
+docker compose up -d api
+docker compose exec api php artisan migrate --seed
+~~~
+
+Les commandes Composer et Artisan s'exécutent dans le conteneur PHP : aucun binaire PHP ou Composer local n'est utilisé.
+
+### 4. Démarrer le frontend React
+
+Dans un deuxième terminal PowerShell, à la racine du dépôt :
 
 ~~~powershell
 pnpm dev
 ~~~
 
-Ouvrir http://localhost:5173, puis créer le compte vendeur depuis l'écran d'inscription. L'API est disponible sur http://127.0.0.1:8000/api.
+Ouvrir http://localhost:5173, puis créer le compte vendeur depuis l'écran d'inscription. L'API est disponible sur http://127.0.0.1:8000/api et son endpoint de santé sur http://127.0.0.1:8000/up.
 
-Pour un autre hôte ou port API, modifier VITE_API_URL dans le fichier .env à la racine puis redémarrer Vite.
+### Commandes Docker utiles
+
+~~~powershell
+# Voir l'état des conteneurs
+docker compose ps
+
+# Lire les journaux de l'API
+docker compose logs -f api
+
+# Exécuter une commande Artisan ou Composer
+docker compose exec api php artisan about
+docker compose exec api composer show
+
+# Appliquer les migrations après une mise à jour
+docker compose exec api php artisan migrate
+
+# Arrêter les conteneurs sans supprimer les données persistantes
+docker compose down
+~~~
+
+Les volumes Docker conservent les données PostgreSQL, Redis et Meilisearch après `docker compose down`. **Ne lance pas `docker compose down -v` sauf si tu souhaites supprimer définitivement ces données locales.**
+
+Pour un autre hôte ou port API, modifier `VITE_API_URL` dans le fichier `.env` à la racine puis redémarrer Vite. Si tu choisis exceptionnellement d'exécuter PHP directement sur Windows, remplace alors `DB_HOST` et `REDIS_HOST` par `127.0.0.1` dans `apps/api/.env`.
+
 
 ## Paiements par carte — Stripe Connect + Terminal
 
@@ -84,7 +129,7 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_FRONTEND_URL=http://localhost:5173
 ~~~
 
-3. Redémarrez Laravel ou exécutez `php artisan config:clear`.
+3. Rechargez la configuration Laravel avec `docker compose exec api php artisan config:clear`.
 4. Pour le développement local, installez Stripe CLI puis lancez dans un terminal :
 
 ~~~powershell
@@ -121,9 +166,8 @@ STRIPE_PLATFORM_FEE_PERCENT=0
 3. Depuis apps/api, appliquez la migration et rechargez la configuration :
 
 ~~~powershell
-php artisan migrate
-php artisan config:clear
-php artisan serve
+docker compose exec api php artisan migrate
+docker compose exec api php artisan config:clear
 ~~~
 
 4. Pour recevoir les événements Stripe en local, installez Stripe CLI puis exécutez :
@@ -196,10 +240,9 @@ En cas de conflit métier (par exemple stock devenu insuffisant sur le serveur),
 pnpm typecheck
 pnpm test
 pnpm build
-cd apps/api
-composer validate --strict --no-check-publish
-composer install
-composer test
+docker compose exec api composer validate --strict --no-check-publish
+docker compose exec api composer install --no-interaction --prefer-dist
+docker compose exec api composer test
 ~~~
 
 GitHub Actions exécute les contrôles frontend et backend à chaque push sur main.
