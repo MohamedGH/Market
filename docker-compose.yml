@@ -11,6 +11,9 @@ services:
       - ./apps/api:/var/www/html
     ports:
       - "8000:8000"
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
     depends_on:
       postgres:
         condition: service_healthy
