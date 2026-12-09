@@ -265,3 +265,19 @@
     scroll-behavior:auto !important;animation-duration:.01ms !important;transition-duration:.01ms !important;
   }
 }
+
+/* Demo catalogue: payment availability is explicit and never simulated. */
+.marketplace-payment-unavailable {
+  display:block;
+  flex-basis:100%;
+  margin-top:8px;
+  color:#8a7652;
+  font-size:10px;
+  line-height:1.55;
+}
+.marketplace-vendor-checkout button:disabled {
+  cursor:not-allowed;
+  opacity:.58;
+  transform:none;
+  box-shadow:none;
+}
