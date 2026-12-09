@@ -1,4 +1,30 @@
 services:
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: marche-connect-api
+    restart: unless-stopped
+    init: true
+    working_dir: /var/www/html
+    volumes:
+      - ./apps/api:/var/www/html
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8000/up || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - market
+
   postgres:
     image: postgis/postgis:17-3.5
     container_name: marche-connect-postgres
@@ -16,6 +42,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - market
+
   redis:
     image: redis:7-alpine
     container_name: marche-connect-redis
@@ -25,6 +54,14 @@ services:
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - market
+
   meilisearch:
     image: getmeili/meilisearch:v1.12
     container_name: marche-connect-meilisearch
@@ -37,7 +74,15 @@ services:
       - "7700:7700"
     volumes:
       - meili_data:/meili_data
+    networks:
+      - market
+
 volumes:
   postgres_data:
   redis_data:
   meili_data:
+
+networks:
+  market:
+    name: marche-connect-network
+    driver: bridge
