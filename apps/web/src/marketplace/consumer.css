@@ -219,3 +219,49 @@
 .marketplace-order-total {font-size:12px}
 .marketplace-order-total strong {font-size:17px}
 .marketplace-footer {padding:22px 18px;font-size:10px;color:#849186}
+
+
+/* DESIGN PASS 4/4 — responsive polish and keyboard accessibility */
+.marketplace-page button:focus-visible,.marketplace-page a:focus-visible {
+  outline:3px solid rgba(72,137,82,.35);outline-offset:3px;
+}
+@media (max-width:1000px) {
+  .marketplace-layout {grid-template-columns:1fr}
+  .marketplace-checkout-panel {position:relative;top:auto;grid-row:1}
+  .marketplace-checkout-panel h2 {display:block;margin:7px 0 0}
+}
+@media (max-width:620px) {
+  .marketplace-header {height:64px;padding-inline:15px}
+  .marketplace-brand {font-size:16px}
+  .marketplace-brand-mark {width:36px;height:36px}
+  .marketplace-back {padding:8px 10px;font-size:9px}
+  .marketplace-hero {width:calc(100% - 24px);min-height:202px;margin:14px auto 19px;padding:25px 20px;border-radius:19px}
+  .marketplace-hero h1 {font-size:clamp(25px,7vw,32px);letter-spacing:-1.1px}
+  .marketplace-hero p {max-width:270px;font-size:10px}
+  .marketplace-hero-art {flex-basis:76px;width:76px;height:76px;margin:0 0 0 8px;font-size:48px}
+  .marketplace-hero-art::before {inset:-7px}
+  .marketplace-layout {width:calc(100% - 24px);gap:15px}
+  .marketplace-section-heading h2 {font-size:19px}
+  .marketplace-vendor-section {padding:13px;border-radius:15px}
+  .marketplace-product-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .marketplace-product-art {height:76px}
+  .marketplace-product-body {padding:10px}
+  .marketplace-product-card h4 {font-size:12px}
+  .marketplace-product-card p {font-size:9px}
+  .marketplace-product-price {font-size:15px}
+  .marketplace-product-card-footer {align-items:flex-start;flex-direction:column}
+  .marketplace-vendor-checkout {align-items:flex-start;flex-direction:column}
+  .marketplace-vendor-checkout button {width:100%;justify-content:center}
+  .marketplace-checkout-panel {padding:19px}
+}
+@media (max-width:380px) {
+  .marketplace-back {gap:4px;padding:7px 8px;font-size:8px}
+  .marketplace-product-grid {grid-template-columns:1fr}
+  .marketplace-product-card-footer {flex-direction:row;align-items:center}
+  .marketplace-hero-art {display:none}
+}
+@media (prefers-reduced-motion:reduce) {
+  .marketplace-page *, .marketplace-page *::before, .marketplace-page *::after {
+    scroll-behavior:auto !important;animation-duration:.01ms !important;transition-duration:.01ms !important;
+  }
+}
