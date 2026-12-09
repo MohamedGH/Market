@@ -11,7 +11,7 @@ type MarketplaceProduct = {
   price: number;
   unit: string;
   stock_quantity: number;
-  vendor: { id: number; name: string; slug: string; city: string | null };
+  vendor: { id: number; name: string; slug: string; city: string | null; checkout_enabled: boolean };
 };
 type CheckoutResponse = { checkout_url?: string; order_reference?: string; total?: number; currency?: string; already_paid?: boolean; status?: string };
 type PublicOrder = {
@@ -239,7 +239,7 @@ export default function ConsumerStorefront() {
           {checkingOrder && <div className="marketplace-loading"><LoaderCircle size={18} /> Vérification du paiement auprès de Stripe…</div>}
           {loading && <div className="marketplace-loading"><LoaderCircle size={18} /> Chargement du catalogue…</div>}
           {!loading && sellers.length === 0 && (
-            <div className="marketplace-empty"><Store size={28} /><h3>Aucun produit en vente pour le moment</h3><p>Les produits publiés par les vendeurs ayant activé Stripe apparaîtront ici.</p><button className="marketplace-secondary" onClick={() => void refreshProducts()}>Actualiser le catalogue</button></div>
+            <div className="marketplace-empty"><Store size={28} /><h3>Aucun produit en vente pour le moment</h3><p>Les produits de démonstration et les catalogues des commerçants publiés apparaîtront ici. Le paiement sera disponible après activation de Stripe Connect par le vendeur.</p><button className="marketplace-secondary" onClick={() => void refreshProducts()}>Actualiser le catalogue</button></div>
           )}
 
           {!loading && sellers.map(({ vendor, products: vendorProducts }) => {
@@ -279,9 +279,10 @@ export default function ConsumerStorefront() {
                 </div>
                 <div className="marketplace-vendor-checkout">
                   <div><small>Votre panier chez ce vendeur</small><strong>{sellerQuantity} article{sellerQuantity > 1 ? "s" : ""} · {money.format(sellerTotal)}</strong></div>
-                  <button type="button" onClick={() => void startCheckout(vendor.id)} disabled={sellerQuantity === 0 || busy}>
-                    {busy ? <><LoaderCircle size={16} /> Redirection…</> : <>Commander et payer <ArrowRight size={16} /></>}
+                  <button type="button" onClick={() => void startCheckout(vendor.id)} disabled={sellerQuantity === 0 || busy || !vendor.checkout_enabled}>
+                    {busy ? <><LoaderCircle size={16} /> Redirection…</> : vendor.checkout_enabled ? <>Commander et payer <ArrowRight size={16} /></> : <>Paiement bientôt disponible</>}
                   </button>
+                  {!vendor.checkout_enabled && <small className="marketplace-payment-unavailable">Ce vendeur doit encore activer son compte Stripe Connect pour accepter les paiements en ligne.</small>}
                 </div>
               </section>
             );
