@@ -32,7 +32,7 @@ class LossController extends VendorController
         $data = $request->validate([
             'product_id' => ['required', 'integer'],
             'loss_type' => ['required', 'in:unsold,spoiled,damaged,other'],
-            'quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'unit_cost' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
