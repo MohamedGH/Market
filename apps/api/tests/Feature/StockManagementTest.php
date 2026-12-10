@@ -370,4 +370,35 @@ class StockManagementTest extends TestCase
             ->getJson('/api/vendor/'.$account['vendor_id'].'/stock?market_id='.$otherMarket->id)
             ->assertNotFound();
     }
+
+    public function test_stock_idempotency_keys_are_isolated_across_vendors(): void
+    {
+        $first = $this->registerVendor();
+        $second = $this->registerVendor();
+        $firstHeaders = ['Authorization' => 'Bearer '.$first['token']];
+        $secondHeaders = ['Authorization' => 'Bearer '.$second['token']];
+        $firstProduct = $this->createProduct($first, 5, 1);
+        $secondProduct = $this->createProduct($second, 5, 1);
+        $key = (string) Str::uuid();
+
+        $this->withHeaders($firstHeaders)->postJson('/api/vendor/'.$first['vendor_id'].'/stock/movements', [
+            'product_id' => $firstProduct['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 1,
+            'reason' => 'Réception du premier vendeur',
+            'idempotency_key' => $key,
+        ])->assertCreated();
+
+        $this->withHeaders($secondHeaders)->postJson('/api/vendor/'.$second['vendor_id'].'/stock/movements', [
+            'product_id' => $secondProduct['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 1,
+            'reason' => 'Réception du second vendeur',
+            'idempotency_key' => $key,
+        ])->assertStatus(409);
+
+        $this->assertDatabaseHas('stock_items', ['product_id' => $firstProduct['id'], 'quantity' => 6]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $secondProduct['id'], 'quantity' => 5]);
+    }
+
 }
