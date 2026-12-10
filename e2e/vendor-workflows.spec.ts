@@ -325,6 +325,13 @@ async function capture(page: Page, testInfo: TestInfo, fileName: string) {
   });
 }
 
+async function navigateVendorSection(page: Page, label: string) {
+  const button = page.locator(".seller-nav button").filter({ hasText: label });
+  await expect(button, `Le menu vendeur doit exposer la rubrique « ${label} »`).toHaveCount(1);
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+}
+
 const test = base.extend<{ apiState: MockApiState }>({
   apiState: async ({ page }, use) => {
     await page.addInitScript(() => window.sessionStorage.setItem("marche-connect-token", "e2e-test-token"));
@@ -362,7 +369,7 @@ test("Produits — créer une référence et vérifier la mise à jour du catalo
 });
 
 test("Demandes clients — consulter les commandes et leurs statuts", async ({ page }, testInfo) => {
-  await page.getByRole("button", { name: "Commandes en ligne", exact: true }).click();
+  await navigateVendorSection(page, "Commandes en ligne");
   await expect(page.getByRole("heading", { name: "Commandes de la marketplace" })).toBeVisible();
   await expect(page.getByText("Sophie Martin")).toBeVisible();
   await expect(page.getByText("sophie@example.test")).toBeVisible();
@@ -374,7 +381,7 @@ test("Demandes clients — consulter les commandes et leurs statuts", async ({ p
 });
 
 test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async ({ page }, testInfo) => {
-  await page.getByRole("button", { name: "Stocks", exact: true }).click();
+  await navigateVendorSection(page, "Stocks");
   const tabs = page.getByRole("tablist", { name: "Sections de gestion du stock" });
   await expect(tabs).toBeVisible();
 
