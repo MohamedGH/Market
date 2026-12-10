@@ -377,8 +377,24 @@ class StockManagementTest extends TestCase
         $second = $this->registerVendor();
         $firstHeaders = ['Authorization' => 'Bearer '.$first['token']];
         $secondHeaders = ['Authorization' => 'Bearer '.$second['token']];
-        $firstProduct = $this->createProduct($first, 5, 1);
-        $secondProduct = $this->createProduct($second, 5, 1);
+        $firstProduct = $this->withHeaders($firstHeaders)->postJson('/api/vendor/'.$first['vendor_id'].'/products', [
+            'name' => 'Pommes du premier vendeur',
+            'sku' => 'FIRST-'.Str::upper(Str::random(6)),
+            'price' => 3.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+            'alert_threshold' => 1,
+        ])->assertCreated()->json('data');
+        $secondProduct = $this->withHeaders($secondHeaders)->postJson('/api/vendor/'.$second['vendor_id'].'/products', [
+            'name' => 'Pommes du second vendeur',
+            'sku' => 'SECOND-'.Str::upper(Str::random(6)),
+            'price' => 3.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+            'alert_threshold' => 1,
+        ])->assertCreated()->json('data');
         $key = (string) Str::uuid();
 
         $this->withHeaders($firstHeaders)->postJson('/api/vendor/'.$first['vendor_id'].'/stock/movements', [
