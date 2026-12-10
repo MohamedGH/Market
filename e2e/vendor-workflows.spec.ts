@@ -368,7 +368,8 @@ test("Produits — créer une référence et vérifier la mise à jour du catalo
   await expectNoHorizontalOverflow(page);
 });
 
-test("Demandes clients — consulter les commandes et leurs statuts", async ({ page }, testInfo) => {
+test("Demandes clients — consulter les commandes et leurs statuts", async ({ page, apiState }, testInfo) => {
+  void apiState;
   await navigateVendorSection(page, "Commandes en ligne");
   await expect(page.getByRole("heading", { name: "Commandes de la marketplace" })).toBeVisible();
   await expect(page.getByText("Sophie Martin")).toBeVisible();
@@ -380,7 +381,7 @@ test("Demandes clients — consulter les commandes et leurs statuts", async ({ p
   await expectNoHorizontalOverflow(page);
 });
 
-test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async ({ page }, testInfo) => {
+test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async ({ page, apiState }, testInfo) => {
   await navigateVendorSection(page, "Stocks");
   const tabs = page.getByRole("tablist", { name: "Sections de gestion du stock" });
   await expect(tabs).toBeVisible();
