@@ -166,7 +166,8 @@ class StockController extends VendorController
                     && (float) $existing->quantity === round($expectedDelta, 3)
                     && $existing->location_type === $locationType
                     && (int) $existing->location_id === (int) $locationId
-                    && (int) ($existing->supplier_id ?? 0) === (int) ($supplier?->id ?? 0);
+                    && (int) ($existing->supplier_id ?? 0) === (int) ($supplier?->id ?? 0)
+                    && (string) ($existing->reason ?? '') === (string) ($data['reason'] ?? '');
 
                 abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un mouvement différent.');
 
@@ -229,7 +230,7 @@ class StockController extends VendorController
             'data' => $movement->load(['product:id,name,unit', 'supplier:id,name', 'market:id,name']),
             'stock_quantity' => $stockQuantity,
             'duplicate' => $duplicate,
-        ], 201);
+        ], $duplicate ? 200 : 201);
     }
 
     public function transfer(Request $request, Vendor $vendor): JsonResponse
@@ -282,7 +283,8 @@ class StockController extends VendorController
                 $sameRequest = (int) $existing->product_id === (int) $product->id
                     && round((float) $existing->quantity, 3) === round((float) $data['quantity'], 3)
                     && (int) ($existing->source_market_id ?? 0) === (int) ($sourceMarketId ?? 0)
-                    && (int) ($existing->destination_market_id ?? 0) === (int) ($destinationMarketId ?? 0);
+                    && (int) ($existing->destination_market_id ?? 0) === (int) ($destinationMarketId ?? 0)
+                    && (string) ($existing->reason ?? '') === (string) ($data['reason'] ?? '');
 
                 abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un transfert différent.');
 
