@@ -365,4 +365,44 @@ class StockManagementTest extends TestCase
             ->getJson('/api/vendor/'.$account['vendor_id'].'/stock?market_id='.$otherMarket->id)
             ->assertNotFound();
     }
+
+    public function test_inventory_counts_cannot_be_changed_after_finalization(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->createProduct($account, 8, 2);
+
+        $inventory = $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories', [
+                'notes' => 'Inventaire clôturé',
+            ])
+            ->assertCreated()
+            ->json('data');
+
+        $base = '/api/vendor/'.$account['vendor_id'].'/stock/inventories/'.$inventory['id'];
+        $this->withHeaders($headers)
+            ->patchJson($base.'/counts', [
+                'items' => [['product_id' => $product['id'], 'counted_quantity' => 6]],
+            ])
+            ->assertOk();
+
+        $this->withHeaders($headers)
+            ->postJson($base.'/finalize')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'posted');
+
+        $this->withHeaders($headers)
+            ->patchJson($base.'/counts', [
+                'items' => [['product_id' => $product['id'], 'counted_quantity' => 3]],
+            ])
+            ->assertStatus(409);
+
+        $this->withHeaders($headers)
+            ->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
+            ->assertOk()
+            ->assertJsonPath('data.0.quantity', 6);
+
+        $this->assertDatabaseCount('stock_movements', 2);
+    }
+
 }
