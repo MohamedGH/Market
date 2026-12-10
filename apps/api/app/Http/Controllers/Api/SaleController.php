@@ -79,11 +79,53 @@ class SaleController extends VendorController
 
             if ($existing) {
                 abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre vente.');
-                abort_unless(
-                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
-                    409,
-                    'Cette clé d’idempotence a déjà été utilisée pour une vente différente.',
-                );
+                $existing->loadMissing('items');
+                if (is_string($existing->payload_hash)) {
+                    abort_unless(
+                        hash_equals($existing->payload_hash, $payloadHash),
+                        409,
+                        'Cette clé d’idempotence a déjà été utilisée pour une vente différente.',
+                    );
+                } else {
+                    // Preserve retries for sales accepted before payload hashes
+                    // were deployed. Optional historical prices remain wildcards.
+                    $unmatched = $existing->items->map(fn ($item): array => [
+                        'product_id' => (int) $item->product_id,
+                        'quantity' => number_format(round((float) $item->quantity, 3), 3, '.', ''),
+                        'unit_price' => number_format(round((float) $item->unit_price, 2), 2, '.', ''),
+                        'cost_price' => number_format(round((float) $item->cost_price, 2), 2, '.', ''),
+                    ])->all();
+
+                    $legacyItemsMatch = count($unmatched) === count($canonicalItems);
+                    foreach ($canonicalItems as $line) {
+                        $found = null;
+                        foreach ($unmatched as $index => $stored) {
+                            if (
+                                $stored['product_id'] === $line['product_id']
+                                && $stored['quantity'] === $line['quantity']
+                                && ($line['unit_price'] === null || $stored['unit_price'] === $line['unit_price'])
+                                && ($line['cost_price'] === null || $stored['cost_price'] === $line['cost_price'])
+                            ) {
+                                $found = $index;
+                                break;
+                            }
+                        }
+                        if ($found === null) {
+                            $legacyItemsMatch = false;
+                            break;
+                        }
+                        unset($unmatched[$found]);
+                    }
+
+                    $legacySaleMatches = $legacyItemsMatch
+                        && round((float) $existing->discount_total, 2) === round((float) ($data['discount_total'] ?? 0), 2)
+                        && $existing->payment_method === $data['payment_method']
+                        && (int) ($existing->market_id ?? 0) === (int) ($marketId ?? 0)
+                        && (! isset($data['sold_at']) || $existing->sold_at?->timestamp === Carbon::parse($data['sold_at'])->timestamp);
+
+                    abort_unless($legacySaleMatches, 409, 'Cette ancienne clé de vente correspond à un contenu différent.');
+                    $existing->update(['payload_hash' => $payloadHash]);
+                }
 
                 return [$existing->load('items'), true];
             }
