@@ -125,6 +125,12 @@ class StockController extends VendorController
             'idempotency_key' => ['nullable', 'uuid'],
         ]);
 
+        if (round(abs((float) $data['quantity']), 3) < 0.001) {
+            throw ValidationException::withMessages([
+                'quantity' => ['La quantité doit être d’au moins 0,001 unité.'],
+            ]);
+        }
+
         if (in_array($data['movement_type'], ['receipt', 'issue'], true) && (float) $data['quantity'] <= 0) {
             throw ValidationException::withMessages([
                 'quantity' => ['Une entrée ou une sortie doit être exprimée par une quantité positive.'],
@@ -239,7 +245,7 @@ class StockController extends VendorController
 
         $data = $request->validate([
             'product_id' => ['required', 'integer'],
-            'quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'source_market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'destination_market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'reason' => ['nullable', 'string', 'max:120'],
