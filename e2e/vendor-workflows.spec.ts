@@ -366,7 +366,7 @@ test("Ventes — composer un panier et enregistrer une vente en espèces", async
   await expect(page.getByRole("heading", { name: "Enregistrer une vente" })).toBeVisible();
   await page.getByLabel("Quantité").fill("2");
   await page.getByLabel("Moyen de paiement").selectOption("cash");
-  await expect(page.getByText("6,40 €")).toBeVisible();
+  await expect(page.locator(".seller-cart-grand-total strong")).toHaveText("6,40 €");
   await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
 
   await expect.poll(() => apiState.createdSales.length).toBe(1);
