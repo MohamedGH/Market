@@ -183,7 +183,8 @@ class VendorWorkspaceTest extends TestCase
         ];
 
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
-        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertOk()
+            ->assertJsonPath('duplicate', true);
 
         $this->assertDatabaseCount('stock_movements', 2);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 7]);
