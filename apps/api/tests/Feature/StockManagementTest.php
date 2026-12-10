@@ -122,6 +122,38 @@ class StockManagementTest extends TestCase
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 1]);
     }
 
+    public function test_idempotency_key_cannot_be_reused_for_a_different_stock_movement(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->createProduct($account, 5, 1);
+        $key = (string) Str::uuid();
+
+        $payload = [
+            'product_id' => $product['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 2,
+            'reason' => 'Réception initiale',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)
+            ->assertCreated()
+            ->assertJsonPath('stock_quantity', 7);
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', array_merge($payload, ['quantity' => 4]))
+            ->assertStatus(409);
+
+        $this->withHeaders($headers)
+            ->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
+            ->assertOk()
+            ->assertJsonPath('data.0.quantity', 7);
+
+        $this->assertDatabaseCount('stock_movements', 1);
+    }
+
     public function test_market_receipts_create_a_separate_stock_location_with_the_central_threshold(): void
     {
         $account = $this->registerVendor();
