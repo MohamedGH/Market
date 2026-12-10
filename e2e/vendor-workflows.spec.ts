@@ -403,7 +403,7 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
   await page.getByRole("tab", { name: "Stock et alertes" }).click();
   await page.getByRole("button", { name: "Entrée / sortie" }).click();
   await expect(page.getByRole("heading", { name: "Mouvement de stock" })).toBeVisible();
-  await page.getByLabel("Produit").selectOption("11");
+  await page.locator(".seller-stock-modal select[name=\"product_id\"]").selectOption("11");
   await page.getByLabel("Opération").selectOption("receipt");
   await page.getByLabel("Quantité").fill("5");
   await page.getByLabel("Fournisseur").selectOption("4");
