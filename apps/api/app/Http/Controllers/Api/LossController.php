@@ -40,21 +40,45 @@ class LossController extends VendorController
             'occurred_at' => ['nullable', 'date'],
         ]);
 
-        $product = $vendor->products()->whereKey($data['product_id'])->where('is_active', true)->firstOrFail();
-        $existing = $vendor->losses()->where('idempotency_key', $data['idempotency_key'])->first();
-        if ($existing) {
-            return response()->json(['data' => $existing, 'duplicate' => true]);
-        }
-
         $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
-        if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
-            throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
-        }
-        $locationType = $marketId !== null ? 'market' : 'vendor';
-        $locationId = $marketId ?? $vendor->id;
-        $occurredAt = isset($data['occurred_at']) ? Carbon::parse($data['occurred_at']) : now();
+        $payloadHash = hash('sha256', json_encode([
+            'product_id' => (int) $data['product_id'],
+            'loss_type' => $data['loss_type'],
+            'quantity' => number_format(round((float) $data['quantity'], 3), 3, '.', ''),
+            'unit_cost' => array_key_exists('unit_cost', $data) && $data['unit_cost'] !== null
+                ? number_format(round((float) $data['unit_cost'], 2), 2, '.', '')
+                : null,
+            'notes' => $data['notes'] ?? null,
+            'market_id' => $marketId,
+            'occurred_at' => $data['occurred_at'] ?? null,
+        ], JSON_THROW_ON_ERROR));
 
-        $loss = DB::transaction(function () use ($vendor, $product, $data, $occurredAt, $marketId, $locationType, $locationId): Loss {
+        [$loss, $duplicate] = DB::transaction(function () use ($vendor, $data, $marketId, $payloadHash): array {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
+            $existing = Loss::query()->where('idempotency_key', $data['idempotency_key'])->first();
+            if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre perte.');
+                abort_unless(
+                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
+                    409,
+                    'Cette clé d’idempotence a déjà été utilisée pour une perte différente.',
+                );
+
+                return [$existing->load('product:id,name,unit'), true];
+            }
+
+            if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
+                throw ValidationException::withMessages([
+                    'market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.'],
+                ]);
+            }
+
+            /** @var Product $product */
+            $product = $vendor->products()->whereKey($data['product_id'])->where('is_active', true)->lockForUpdate()->firstOrFail();
+            $locationType = $marketId !== null ? 'market' : 'vendor';
+            $locationId = $marketId ?? $vendor->id;
+
             $stock = StockItem::query()
                 ->where('product_id', $product->id)
                 ->where('location_type', $locationType)
@@ -63,10 +87,13 @@ class LossController extends VendorController
                 ->first();
 
             if (! $stock || (float) $stock->quantity < (float) $data['quantity']) {
-                throw ValidationException::withMessages(['quantity' => ['Stock insuffisant pour enregistrer cette perte.']]);
+                throw ValidationException::withMessages([
+                    'quantity' => ['Stock insuffisant pour enregistrer cette perte.'],
+                ]);
             }
 
-            $unitCost = (float) ($data['unit_cost'] ?? $product->cost_price);
+            $occurredAt = isset($data['occurred_at']) ? Carbon::parse($data['occurred_at']) : now();
+            $unitCost = round((float) ($data['unit_cost'] ?? $product->cost_price), 2);
             $loss = $vendor->losses()->create([
                 'product_id' => $product->id,
                 'market_id' => $marketId,
@@ -75,10 +102,13 @@ class LossController extends VendorController
                 'unit_cost' => $unitCost,
                 'notes' => $data['notes'] ?? null,
                 'idempotency_key' => $data['idempotency_key'],
+                'payload_hash' => $payloadHash,
                 'occurred_at' => $occurredAt,
             ]);
 
-            $stock->update(['quantity' => round((float) $stock->quantity - (float) $data['quantity'], 3)]);
+            $stock->update([
+                'quantity' => round((float) $stock->quantity - (float) $data['quantity'], 3),
+            ]);
 
             StockMovement::create([
                 'product_id' => $product->id,
@@ -93,9 +123,9 @@ class LossController extends VendorController
                 'occurred_at' => $occurredAt,
             ]);
 
-            return $loss->load('product:id,name,unit');
-        });
+            return [$loss->load('product:id,name,unit'), false];
+        }, 3);
 
-        return response()->json(['data' => $loss], 201);
+        return response()->json(['data' => $loss, 'duplicate' => $duplicate], $duplicate ? 200 : 201);
     }
 }
