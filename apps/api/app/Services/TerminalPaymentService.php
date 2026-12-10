@@ -111,21 +111,58 @@ class TerminalPaymentService
             throw new RuntimeException('Ce paiement ne peut pas être relancé. Vérifiez son état dans Stripe.');
         }
 
-        $reader = $this->stripe->request(
-            'POST',
-            '/v1/terminal/readers/'.$vendor->stripe_terminal_reader_id.'/process_payment_intent',
-            ['payment_intent' => $session->stripe_payment_intent_id],
-            $vendor->stripe_account_id,
-            'market-reader-retry-'.$session->id.'-'.Str::uuid(),
-        );
+        // Claim the retry under a row lock before issuing the reader command.
+        // Concurrent clicks therefore cannot start multiple reader actions.
+        $attempt = DB::transaction(function () use ($session): ?int {
+            $locked = TerminalPaymentSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
-        $session->update([
-            'status' => 'in_progress',
-            'reader_action_status' => $action['status'] ?? 'in_progress',
-            'failure_code' => null,
-            'failure_message' => null,
-        ]);
+            if ($locked->status !== 'failed') {
+                return null;
+            }
+
+            $attempt = (int) $locked->retry_attempts + 1;
+            $locked->update([
+                'status' => 'retrying',
+                'retry_attempts' => $attempt,
+                'failure_code' => null,
+                'failure_message' => null,
+            ]);
+
+            return $attempt;
+        }, 3);
+
+        if ($attempt === null) {
+            return $this->present($session->fresh());
+        }
+
+        try {
+            $reader = $this->stripe->request(
+                'POST',
+                '/v1/terminal/readers/'.$vendor->stripe_terminal_reader_id.'/process_payment_intent',
+                ['payment_intent' => $session->stripe_payment_intent_id],
+                $vendor->stripe_account_id,
+                'market-reader-retry-'.$session->id.'-'.$attempt,
+            );
+
+            $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
+            $session->fresh()->update([
+                'status' => 'in_progress',
+                'reader_action_status' => $action['status'] ?? 'in_progress',
+                'failure_code' => null,
+                'failure_message' => null,
+            ]);
+        } catch (Throwable $exception) {
+            $session->fresh()->update([
+                'status' => 'failed',
+                'failure_code' => 'stripe_retry_failed',
+                'failure_message' => 'La nouvelle tentative n’a pas pu être confirmée. Vérifiez l’état du lecteur avant de relancer.',
+            ]);
+
+            throw $exception;
+        }
 
         return $this->present($session->fresh());
     }
