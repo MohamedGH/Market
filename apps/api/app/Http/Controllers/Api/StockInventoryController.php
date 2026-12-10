@@ -47,6 +47,8 @@ class StockInventoryController extends VendorController
         [$locationType, $locationId] = $this->location($vendor, $marketId);
 
         $inventory = DB::transaction(function () use ($vendor, $data, $marketId, $locationType, $locationId): StockInventory {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
             $reference = 'INV-'.now()->format('Ymd').'-'.Str::upper(Str::random(7));
             $inventory = $vendor->stockInventories()->create([
                 'market_id' => $marketId,
@@ -56,11 +58,17 @@ class StockInventoryController extends VendorController
                 'started_at' => now(),
             ]);
 
-            $products = $vendor->products()->where('is_active', true)->orderBy('name')->get();
+            $products = $vendor->products()
+                ->where('is_active', true)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
             $stocks = StockItem::query()
                 ->whereIn('product_id', $products->pluck('id'))
                 ->where('location_type', $locationType)
                 ->where('location_id', $locationId)
+                ->orderBy('product_id')
+                ->lockForUpdate()
                 ->get()
                 ->keyBy('product_id');
 
@@ -93,17 +101,26 @@ class StockInventoryController extends VendorController
     public function updateCounts(Request $request, Vendor $vendor, StockInventory $inventory): JsonResponse
     {
         $this->authorizeInventory($request, $vendor, $inventory);
-        abort_unless($inventory->status === 'draft', 409, 'Cet inventaire est déjà clôturé.');
-
         $data = $request->validate([
             'items' => ['required', 'array', 'min:1', 'max:1000'],
-            'items.*.product_id' => ['required', 'integer'],
+            'items.*.product_id' => ['required', 'integer', 'distinct'],
             'items.*.counted_quantity' => ['required', 'numeric', 'min:0', 'max:999999'],
         ]);
 
         DB::transaction(function () use ($inventory, $data): void {
+            // The same parent lock is used by finalize(), preventing a count
+            // update from racing with inventory posting.
+            $lockedInventory = StockInventory::query()
+                ->whereKey($inventory->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+            abort_unless($lockedInventory->status === 'draft', 409, 'Cet inventaire est déjà clôturé.');
+
             foreach ($data['items'] as $line) {
-                $item = $inventory->items()->where('product_id', $line['product_id'])->first();
+                $item = $lockedInventory->items()
+                    ->where('product_id', $line['product_id'])
+                    ->lockForUpdate()
+                    ->first();
 
                 if (! $item) {
                     throw ValidationException::withMessages([
@@ -120,7 +137,10 @@ class StockInventoryController extends VendorController
         });
 
         return response()->json([
-            'data' => $inventory->fresh()->load(['items.product:id,name,sku,unit', 'market:id,name']),
+            'data' => StockInventory::query()
+                ->whereKey($inventory->id)
+                ->with(['items.product:id,name,sku,unit', 'market:id,name'])
+                ->firstOrFail(),
         ]);
     }
 
