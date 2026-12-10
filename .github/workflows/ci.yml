@@ -40,6 +40,9 @@ jobs:
         working-directory: apps/api
       - run: composer install --no-interaction --prefer-dist --no-progress
         working-directory: apps/api
+      - name: Audit installed PHP dependencies
+        run: composer audit --no-dev --no-interaction
+        working-directory: apps/api
       - run: composer test
         working-directory: apps/api
 
