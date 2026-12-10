@@ -52,3 +52,40 @@ jobs:
         run: docker compose config --quiet
       - name: Build Laravel API image
         run: docker build --pull --tag marche-connect-api:ci ./apps/api
+
+  api-postgres:
+    name: API — integration tests on PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: marche_connect
+          POSTGRES_USER: marche
+          POSTGRES_PASSWORD: marche_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U marche -d marche_connect"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: testing
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: marche_connect
+      DB_USERNAME: marche
+      DB_PASSWORD: marche_test_password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          extensions: mbstring, pdo_pgsql, intl, zip, curl, bcmath, pcntl, sockets
+      - run: composer install --no-interaction --prefer-dist --no-progress
+        working-directory: apps/api
+      - run: composer test
+        working-directory: apps/api
