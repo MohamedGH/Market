@@ -111,7 +111,11 @@ class StockInventoryController extends VendorController
                     ]);
                 }
 
-                $item->update(['counted_quantity' => round((float) $line['counted_quantity'], 3)]);
+                $countedQuantity = round((float) $line['counted_quantity'], 3);
+                $item->update([
+                    'counted_quantity' => $countedQuantity,
+                    'difference' => round($countedQuantity - (float) $item->expected_quantity, 3),
+                ]);
             }
         });
 
