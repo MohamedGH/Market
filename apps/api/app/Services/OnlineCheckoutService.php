@@ -315,13 +315,21 @@ class OnlineCheckoutService
     {
         if ($type === 'refund.updated') {
             $orderId = data_get($object, 'metadata.market_order_id');
-            if ($orderId) {
-                $order = OnlineOrder::query()->find($orderId);
-                if ($order && in_array($order->status, ['refund_pending', 'refund_required'], true)) {
-                    $status = $object['status'] ?? '';
-                    $order->update([
-                        'status' => $status === 'succeeded' ? 'refunded' : ($status === 'failed' ? 'refund_required' : 'refund_pending'),
-                    ]);
+            $refundStatus = $object['status'] ?? '';
+            if ($orderId && in_array($refundStatus, ['succeeded', 'failed', 'pending'], true)) {
+                $query = OnlineOrder::query()
+                    ->whereKey($orderId)
+                    ->whereIn('status', ['refund_pending', 'refund_required']);
+
+                // Stripe can deliver events out of order. Never let a late
+                // "pending" event move a failed refund backwards from the
+                // actionable refund_required state, and never regress refunded.
+                if ($refundStatus === 'succeeded') {
+                    $query->update(['status' => 'refunded']);
+                } elseif ($refundStatus === 'failed') {
+                    $query->where('status', 'refund_pending')->update(['status' => 'refund_required']);
+                } else {
+                    $query->where('status', 'refund_pending')->update(['status' => 'refund_pending']);
                 }
             }
 
@@ -348,9 +356,12 @@ class OnlineCheckoutService
         }
 
         if ($type === 'checkout.session.expired' || $type === 'checkout.session.async_payment_failed') {
-            if ($order->status === 'pending') {
-                $order->update(['status' => $type === 'checkout.session.expired' ? 'expired' : 'failed']);
-            }
+            OnlineOrder::query()
+                ->whereKey($order->id)
+                ->where('status', 'pending')
+                ->update([
+                    'status' => $type === 'checkout.session.expired' ? 'expired' : 'failed',
+                ]);
 
             return;
         }
