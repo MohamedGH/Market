@@ -402,7 +402,7 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
                 <td><strong>{item.product.name}</strong><small>{item.product.sku ?? item.product.unit}</small></td>
                 <td>{number(item.expected_quantity)} {item.product.unit}</td>
                 <td>{selectedInventory.status === "draft" ? <input className="seller-stock-count" type="number" min="0" step="0.001" placeholder="Saisir le comptage" value={countValues[item.product_id] ?? ""} onChange={(event) => setCountValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /> : number(item.counted_quantity ?? 0) + " " + item.product.unit}</td>
-                <td className={Number(item.difference) < 0 ? "seller-negative" : "seller-amount"}>{selectedInventory.status === "posted" ? (Number(item.difference) > 0 ? "+" : "") + number(item.difference) + " " + item.product.unit : "—"}</td>
+                <td className={Number(item.difference) < 0 ? "seller-negative" : "seller-amount"}>{item.counted_quantity === null ? "—" : (Number(item.difference) > 0 ? "+" : "") + number(item.difference) + " " + item.product.unit}</td>
               </tr>)}
             </tbody></table></div>
             {selectedInventory.status === "draft" && <div className="seller-stock-actions"><button className="seller-secondary" onClick={() => void saveCounts()} disabled={busy}><Save size={14} /> Enregistrer le comptage</button><button className="seller-primary" onClick={() => void finalizeInventory()} disabled={busy}><ClipboardCheck size={14} /> Clôturer et appliquer les écarts</button></div>}
