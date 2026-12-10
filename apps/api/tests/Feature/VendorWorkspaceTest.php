@@ -446,4 +446,99 @@ class VendorWorkspaceTest extends TestCase
         $this->assertDatabaseCount('sales', 1);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
     }
+
+    public function test_sale_idempotency_rejects_reuse_with_a_different_payload(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Pommes idempotence',
+            'price' => 3,
+            'cost_price' => 1,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+        $key = (string) Str::uuid();
+
+        $payload = [
+            'items' => [['product_id' => $product['id'], 'quantity' => 1]],
+            'payment_method' => 'cash',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/sales', $payload)
+            ->assertCreated();
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/sales', array_merge($payload, [
+                'items' => [['product_id' => $product['id'], 'quantity' => 2]],
+            ]))
+            ->assertStatus(409);
+
+        $this->assertDatabaseCount('sales', 1);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
+    }
+
+    public function test_loss_idempotency_rejects_reuse_with_a_different_payload(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Salades idempotence',
+            'price' => 2,
+            'cost_price' => 0.60,
+            'unit' => 'piece',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+        $key = (string) Str::uuid();
+
+        $payload = [
+            'product_id' => $product['id'],
+            'loss_type' => 'unsold',
+            'quantity' => 1,
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/losses', $payload)
+            ->assertCreated();
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/losses', array_merge($payload, [
+                'quantity' => 2,
+            ]))
+            ->assertStatus(409);
+
+        $this->assertDatabaseCount('losses', 1);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
+    }
+
+    public function test_expense_idempotency_rejects_reuse_with_a_different_payload(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $key = (string) Str::uuid();
+        $payload = [
+            'category' => 'Transport',
+            'label' => 'Carburant',
+            'amount' => 18.40,
+            'spent_on' => '2026-12-08',
+            'idempotency_key' => $key,
+        ];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', $payload)
+            ->assertCreated();
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', array_merge($payload, [
+                'amount' => 24.00,
+            ]))
+            ->assertStatus(409);
+
+        $this->assertDatabaseCount('expenses', 1);
+        $this->assertDatabaseHas('expenses', ['idempotency_key' => $key, 'amount' => 18.40]);
+    }
+
 }
