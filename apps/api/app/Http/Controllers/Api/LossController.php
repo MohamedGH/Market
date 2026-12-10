@@ -59,11 +59,24 @@ class LossController extends VendorController
             $existing = Loss::query()->where('idempotency_key', $data['idempotency_key'])->first();
             if ($existing) {
                 abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre perte.');
-                abort_unless(
-                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
-                    409,
-                    'Cette clé d’idempotence a déjà été utilisée pour une perte différente.',
-                );
+                if (is_string($existing->payload_hash)) {
+                    abort_unless(
+                        hash_equals($existing->payload_hash, $payloadHash),
+                        409,
+                        'Cette clé d’idempotence a déjà été utilisée pour une perte différente.',
+                    );
+                } else {
+                    $legacyMatches = (int) $existing->product_id === (int) $data['product_id']
+                        && $existing->loss_type === $data['loss_type']
+                        && number_format(round((float) $existing->quantity, 3), 3, '.', '') === number_format(round((float) $data['quantity'], 3), 3, '.', '')
+                        && (string) ($existing->notes ?? '') === (string) ($data['notes'] ?? '')
+                        && (int) ($existing->market_id ?? 0) === (int) ($marketId ?? 0)
+                        && (! array_key_exists('unit_cost', $data) || $data['unit_cost'] === null || round((float) $existing->unit_cost, 2) === round((float) $data['unit_cost'], 2))
+                        && (! isset($data['occurred_at']) || $existing->occurred_at?->timestamp === Carbon::parse($data['occurred_at'])->timestamp);
+
+                    abort_unless($legacyMatches, 409, 'Cette ancienne clé de perte correspond à un contenu différent.');
+                    $existing->update(['payload_hash' => $payloadHash]);
+                }
 
                 return [$existing->load('product:id,name,unit'), true];
             }
