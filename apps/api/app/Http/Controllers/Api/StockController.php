@@ -156,12 +156,15 @@ class StockController extends VendorController
         ): array {
             Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
 
+            // The database uniqueness constraint is global, so look up the
+            // key globally as well. A cross-vendor collision is a 409, not a
+            // late unique-constraint exception.
             $existing = StockMovement::query()
-                ->where('vendor_id', $vendor->id)
                 ->where('idempotency_key', $idempotencyKey)
                 ->first();
 
             if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à un autre vendeur.');
                 $expectedDelta = match ($data['movement_type']) {
                     'receipt' => (float) $data['quantity'],
                     'issue' => -(float) $data['quantity'],
@@ -281,11 +284,11 @@ class StockController extends VendorController
             Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
 
             $existing = StockTransfer::query()
-                ->where('vendor_id', $vendor->id)
                 ->where('idempotency_key', $data['idempotency_key'])
                 ->first();
 
             if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à un autre vendeur.');
                 $sameRequest = (int) $existing->product_id === (int) $product->id
                     && round((float) $existing->quantity, 3) === round((float) $data['quantity'], 3)
                     && (int) ($existing->source_market_id ?? 0) === (int) ($sourceMarketId ?? 0)
