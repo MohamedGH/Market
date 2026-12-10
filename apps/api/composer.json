@@ -42,14 +42,8 @@
     "policy": {
       "advisories": {
         "ignore-id": {
-          "PKSA-4hy6-m98j-dz9f": {
-            "on-block": false,
-            "reason": "The affected Laravel 13 range ends before 13.27.0; this project requires Laravel ^13.46.0. Keep the advisory visible in audits."
-          },
-          "PKSA-8qx3-n5y5-vvnd": {
-            "on-block": false,
-            "reason": "This file-validation advisory affects Laravel <10.48.29, 11.x <11.44.1 and 12.x <12.1.1; it has no Laravel 13 affected range. Keep it visible in audits."
-          }
+          "PKSA-4hy6-m98j-dz9f": "Not applicable to Laravel 13.46+: the relationship inclusion flaw is fixed from 13.27.0 onward.",
+          "PKSA-8qx3-n5y5-vvnd": "Not applicable to Laravel 13: the file validation bypass affects releases before 10.48.29, Laravel 11 before 11.44.1 and Laravel 12 before 12.1.1."
         }
       }
     }
