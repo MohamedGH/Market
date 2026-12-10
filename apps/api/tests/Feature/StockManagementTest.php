@@ -276,6 +276,44 @@ class StockManagementTest extends TestCase
         $this->assertDatabaseHas('stock_movements', ['movement_type' => 'loss', 'market_id' => $market->id]);
     }
 
+    public function test_inventory_cannot_overwrite_stock_movements_recorded_after_counting_started(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->createProduct($account, 8, 2);
+
+        $inventory = $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories', ['notes' => 'Inventaire en cours'])
+            ->assertCreated()
+            ->json('data');
+
+        $this->withHeaders($headers)
+            ->patchJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories/'.$inventory['id'].'/counts', [
+                'items' => [['product_id' => $product['id'], 'counted_quantity' => 7]],
+            ])
+            ->assertOk();
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', [
+            'product_id' => $product['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 3,
+            'reason' => 'Réception pendant le comptage',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('stock_quantity', 11);
+
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories/'.$inventory['id'].'/finalize')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('items');
+
+        $this->withHeaders($headers)
+            ->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
+            ->assertOk()
+            ->assertJsonPath('data.0.quantity', 11);
+
+        $this->assertDatabaseHas('stock_inventories', ['id' => $inventory['id'], 'status' => 'draft']);
+    }
+
     public function test_vendor_cannot_access_an_unassociated_market_stock_location(): void
     {
         $account = $this->registerVendor();
