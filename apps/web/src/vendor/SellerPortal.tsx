@@ -20,6 +20,7 @@ type Product = {
   id: number; sku: string | null; name: string; category: string | null; description: string | null;
   price: number; cost_price: number; unit: string; is_published: boolean; stock_quantity: number; alert_threshold: number;
 };
+type StockMovement = { id: number | string; product_id: number; movement_type: string; quantity: number; reason: string | null; occurred_at: string; product?: { name: string; unit: string }; pending?: boolean; syncError?: string };
 type Stock = { product_id: number; name: string; sku: string | null; unit: string; quantity: number; alert_threshold: number; is_low: boolean };
 type MarketOption = { id: number; name: string; city: string };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
