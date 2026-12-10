@@ -385,7 +385,10 @@ class OnlineCheckoutService
         $metadataVendorId = (int) data_get($object, 'metadata.vendor_id', 0);
 
         if (! is_string($paymentIntent) || $paymentIntent === '') {
-            $order->update(['status' => 'refund_required']);
+            OnlineOrder::query()
+                ->whereKey($order->id)
+                ->whereNotIn('status', ['paid', 'refunded'])
+                ->update(['status' => 'refund_required']);
             throw new RuntimeException('Le paiement Stripe ne contient aucun PaymentIntent.');
         }
 
@@ -565,7 +568,10 @@ class OnlineCheckoutService
 
     private function refundUnexpectedPayment(OnlineOrder $order, string $paymentIntent): void
     {
-        $order->update(['status' => 'refund_required']);
+        OnlineOrder::query()
+            ->whereKey($order->id)
+            ->whereNotIn('status', ['paid', 'refunded'])
+            ->update(['status' => 'refund_required']);
 
         try {
             $refund = $this->stripe->request('POST', '/v1/refunds', [
@@ -580,10 +586,13 @@ class OnlineCheckoutService
         }
 
         $refundStatus = $refund['status'] ?? 'pending';
-        $order->update([
-            'stripe_payment_intent_id' => $paymentIntent,
-            'status' => $refundStatus === 'succeeded' ? 'refunded' : ($refundStatus === 'failed' ? 'refund_required' : 'refund_pending'),
-        ]);
+        OnlineOrder::query()
+            ->whereKey($order->id)
+            ->whereIn('status', ['refund_required', 'refund_pending'])
+            ->update([
+                'stripe_payment_intent_id' => $paymentIntent,
+                'status' => $refundStatus === 'succeeded' ? 'refunded' : ($refundStatus === 'failed' ? 'refund_required' : 'refund_pending'),
+            ]);
     }
 
     /**
