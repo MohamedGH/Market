@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Market;
 use App\Models\Vendor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -255,6 +256,11 @@ class StockManagementTest extends TestCase
         $this->withHeaders($headers)->postJson($path)
             ->assertOk()
             ->assertJsonPath('already_posted', true);
+        $this->withHeaders($headers)
+            ->patchJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories/'.$inventory['id'].'/counts', [
+                'items' => [['product_id' => $product['id'], 'counted_quantity' => 5]],
+            ])
+            ->assertStatus(409);
 
         $this->withHeaders($headers)
             ->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
@@ -365,4 +371,55 @@ class StockManagementTest extends TestCase
             ->getJson('/api/vendor/'.$account['vendor_id'].'/stock?market_id='.$otherMarket->id)
             ->assertNotFound();
     }
+
+    public function test_stock_idempotency_keys_are_isolated_across_vendors(): void
+    {
+        $first = $this->registerVendor();
+        $second = $this->registerVendor();
+        $firstHeaders = ['Authorization' => 'Bearer '.$first['token']];
+        $secondHeaders = ['Authorization' => 'Bearer '.$second['token']];
+        Auth::forgetGuards();
+        $firstProduct = $this->withToken($first['token'])->postJson('/api/vendor/'.$first['vendor_id'].'/products', [
+            'name' => 'Pommes du premier vendeur',
+            'sku' => 'FIRST-'.Str::upper(Str::random(6)),
+            'price' => 3.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+            'alert_threshold' => 1,
+        ])->assertCreated()->json('data');
+        Auth::forgetGuards();
+        $secondProduct = $this->withToken($second['token'])->postJson('/api/vendor/'.$second['vendor_id'].'/products', [
+            'name' => 'Pommes du second vendeur',
+            'sku' => 'SECOND-'.Str::upper(Str::random(6)),
+            'price' => 3.50,
+            'cost_price' => 1.20,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+            'alert_threshold' => 1,
+        ])->assertCreated()->json('data');
+        $key = (string) Str::uuid();
+
+        Auth::forgetGuards();
+        $this->withToken($first['token'])->postJson('/api/vendor/'.$first['vendor_id'].'/stock/movements', [
+            'product_id' => $firstProduct['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 1,
+            'reason' => 'Réception du premier vendeur',
+            'idempotency_key' => $key,
+        ])->assertCreated();
+
+        Auth::forgetGuards();
+        $this->withToken($second['token'])->postJson('/api/vendor/'.$second['vendor_id'].'/stock/movements', [
+            'product_id' => $secondProduct['id'],
+            'movement_type' => 'receipt',
+            'quantity' => 1,
+            'reason' => 'Réception du second vendeur',
+            'idempotency_key' => $key,
+        ])->assertStatus(409);
+
+        $this->assertDatabaseHas('stock_items', ['product_id' => $firstProduct['id'], 'quantity' => 6]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $secondProduct['id'], 'quantity' => 5]);
+    }
+
 }

@@ -34,65 +34,54 @@ class OnlineCheckoutService
             abort(503, 'Stripe n’est pas configuré sur le serveur.');
         }
 
+        $productLines = collect($data['items'])
+            ->groupBy('product_id')
+            ->map(fn ($lines): float => round((float) $lines->sum('quantity'), 3))
+            ->sortKeys();
+        $canonicalItems = $productLines->map(fn (float $quantity, int|string $productId): array => [
+            'product_id' => (int) $productId,
+            'quantity' => number_format($quantity, 3, '.', ''),
+        ])->values()->all();
+        $payloadHash = hash('sha256', json_encode([
+            'vendor_id' => (int) $vendor->id,
+            'customer_name' => trim($data['customer_name']),
+            'customer_email' => mb_strtolower(trim($data['customer_email'])),
+            'items' => $canonicalItems,
+        ], JSON_THROW_ON_ERROR));
+
         $existing = OnlineOrder::query()
+            ->with('items')
             ->where('idempotency_key', $data['idempotency_key'])
             ->first();
 
         if ($existing) {
-            abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé de commande est déjà utilisée.');
-
-            if ($existing->stripe_checkout_session_id) {
-                $session = $this->stripe->request(
-                    'GET',
-                    '/v1/checkout/sessions/'.$existing->stripe_checkout_session_id,
-                );
-                $eventType = ($session['status'] ?? null) === 'expired'
-                    ? 'checkout.session.expired'
-                    : 'checkout.session.completed';
-                $this->handleCheckoutEvent($eventType, $session);
-                $existing->refresh();
-
-                if (($session['status'] ?? null) === 'open' && $existing->status === 'pending' && filled($session['url'] ?? null)) {
-                    return $this->checkoutResponse($existing, $session['url'], true);
-                }
-
-                if ($existing->status === 'paid') {
-                    return [
-                        'already_paid' => true,
-                        'order_reference' => $existing->public_reference,
-                        'status' => 'paid',
-                    ];
-                }
-
-                throw ValidationException::withMessages([
-                    'idempotency_key' => ['Cette commande n’est plus payable. Créez une nouvelle commande.'],
-                ]);
-            }
-
-            if ($existing->status !== 'pending') {
-                throw ValidationException::withMessages([
-                    'idempotency_key' => ['Cette commande ne peut plus être reprise. Créez une nouvelle commande.'],
-                ]);
-            }
-
-            return $this->createStripeSession($existing);
+            return $this->resumeExistingCheckout($existing, $vendor, $data, $payloadHash, $canonicalItems);
         }
 
         $this->refreshConnectedAccount($vendor);
 
-        $order = DB::transaction(function () use ($vendor, $data): OnlineOrder {
-            // Serialise checkout creation per seller so two customers cannot
-            // both reserve the same remaining stock.
+        $order = DB::transaction(function () use ($vendor, $data, $productLines, $payloadHash, $canonicalItems): OnlineOrder {
+            // Serialize reservation creation and re-check idempotency under the
+            // seller lock to close the first-request race.
             $lockedVendor = Vendor::query()->lockForUpdate()->findOrFail($vendor->id);
-            $productLines = collect($data['items'])
-                ->groupBy('product_id')
-                ->map(fn ($lines): float => round((float) $lines->sum('quantity'), 3));
+
+            $existing = OnlineOrder::query()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->first();
+
+            if ($existing) {
+                $this->assertCheckoutRequestMatches($existing, $vendor, $data, $payloadHash, $canonicalItems);
+
+                return $existing->load(['items', 'vendor']);
+            }
 
             $productIds = $productLines->keys()->map(fn ($id): int => (int) $id)->all();
             $products = $lockedVendor->products()
                 ->whereIn('id', $productIds)
                 ->where('is_active', true)
                 ->where('is_published', true)
+                ->orderBy('id')
+                ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
 
@@ -136,7 +125,7 @@ class OnlineCheckoutService
                 }
 
                 $unitPriceCents = (int) round((float) $product->price * 100);
-                $lineTotalCents = (int) round($unitPriceCents * (float) $quantity);
+                $lineTotalCents = (int) round($unitPriceCents * $quantity);
                 $subtotalCents += $lineTotalCents;
                 $prepared[] = [
                     'product' => $product,
@@ -161,8 +150,9 @@ class OnlineCheckoutService
                 'vendor_id' => $lockedVendor->id,
                 'public_reference' => (string) Str::uuid(),
                 'idempotency_key' => $data['idempotency_key'],
-                'customer_name' => $data['customer_name'],
-                'customer_email' => $data['customer_email'],
+                'payload_hash' => $payloadHash,
+                'customer_name' => trim($data['customer_name']),
+                'customer_email' => mb_strtolower(trim($data['customer_email'])),
                 'subtotal' => $subtotalCents / 100,
                 'platform_fee' => $feeCents / 100,
                 'total' => $subtotalCents / 100,
@@ -185,9 +175,108 @@ class OnlineCheckoutService
             }
 
             return $order->load(['items', 'vendor']);
-        });
+        }, 3);
+
+        if (! $order->wasRecentlyCreated) {
+            return $this->resumeExistingCheckout($order, $vendor, $data, $payloadHash, $canonicalItems);
+        }
 
         return $this->createStripeSession($order);
+    }
+
+    /**
+     * Validate a duplicate request, including rows created before payload hashes
+     * were introduced. Legacy rows are upgraded only after matching their stored cart.
+     *
+     * @param array<string, mixed> $data
+     * @param array<int, array{product_id:int, quantity:string}> $canonicalItems
+     */
+    private function assertCheckoutRequestMatches(
+        OnlineOrder $existing,
+        Vendor $vendor,
+        array $data,
+        string $payloadHash,
+        array $canonicalItems,
+    ): void {
+        abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé de commande est déjà utilisée.');
+
+        if (is_string($existing->payload_hash)) {
+            abort_unless(
+                hash_equals($existing->payload_hash, $payloadHash),
+                409,
+                'Cette clé d’idempotence a déjà été utilisée pour un panier différent.',
+            );
+
+            return;
+        }
+
+        $storedItems = $existing->items
+            ->map(fn (OnlineOrderItem $item): array => [
+                'product_id' => (int) $item->product_id,
+                'quantity' => number_format(round((float) $item->quantity, 3), 3, '.', ''),
+            ])
+            ->sortBy('product_id')
+            ->values()
+            ->all();
+
+        $sameLegacyRequest = trim((string) $existing->customer_name) === trim($data['customer_name'])
+            && mb_strtolower(trim((string) $existing->customer_email)) === mb_strtolower(trim($data['customer_email']))
+            && $storedItems === $canonicalItems;
+
+        abort_unless($sameLegacyRequest, 409, 'Cette ancienne clé de commande correspond à un contenu différent.');
+        $existing->update(['payload_hash' => $payloadHash]);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param array<int, array{product_id:int, quantity:string}> $canonicalItems
+     * @return array<string, mixed>
+     */
+    private function resumeExistingCheckout(
+        OnlineOrder $existing,
+        Vendor $vendor,
+        array $data,
+        string $payloadHash,
+        array $canonicalItems,
+    ): array {
+        $this->assertCheckoutRequestMatches($existing, $vendor, $data, $payloadHash, $canonicalItems);
+        $existing->refresh()->load(['items', 'vendor']);
+
+        if ($existing->stripe_checkout_session_id) {
+            $session = $this->stripe->request(
+                'GET',
+                '/v1/checkout/sessions/'.$existing->stripe_checkout_session_id,
+            );
+            $eventType = ($session['status'] ?? null) === 'expired'
+                ? 'checkout.session.expired'
+                : 'checkout.session.completed';
+            $this->handleCheckoutEvent($eventType, $session);
+            $existing->refresh();
+
+            if (($session['status'] ?? null) === 'open' && $existing->status === 'pending' && filled($session['url'] ?? null)) {
+                return $this->checkoutResponse($existing, $session['url'], true);
+            }
+
+            if ($existing->status === 'paid') {
+                return [
+                    'already_paid' => true,
+                    'order_reference' => $existing->public_reference,
+                    'status' => 'paid',
+                ];
+            }
+
+            throw ValidationException::withMessages([
+                'idempotency_key' => ['Cette commande n’est plus payable. Créez une nouvelle commande.'],
+            ]);
+        }
+
+        if ($existing->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'idempotency_key' => ['Cette commande ne peut plus être reprise. Créez une nouvelle commande.'],
+            ]);
+        }
+
+        return $this->createStripeSession($existing);
     }
 
     /**
@@ -226,13 +315,21 @@ class OnlineCheckoutService
     {
         if ($type === 'refund.updated') {
             $orderId = data_get($object, 'metadata.market_order_id');
-            if ($orderId) {
-                $order = OnlineOrder::query()->find($orderId);
-                if ($order && in_array($order->status, ['refund_pending', 'refund_required'], true)) {
-                    $status = $object['status'] ?? '';
-                    $order->update([
-                        'status' => $status === 'succeeded' ? 'refunded' : ($status === 'failed' ? 'refund_required' : 'refund_pending'),
-                    ]);
+            $refundStatus = $object['status'] ?? '';
+            if ($orderId && in_array($refundStatus, ['succeeded', 'failed', 'pending'], true)) {
+                $query = OnlineOrder::query()
+                    ->whereKey($orderId)
+                    ->whereIn('status', ['refund_pending', 'refund_required']);
+
+                // Stripe can deliver events out of order. Never let a late
+                // "pending" event move a failed refund backwards from the
+                // actionable refund_required state, and never regress refunded.
+                if ($refundStatus === 'succeeded') {
+                    $query->update(['status' => 'refunded']);
+                } elseif ($refundStatus === 'failed') {
+                    $query->where('status', 'refund_pending')->update(['status' => 'refund_required']);
+                } else {
+                    $query->where('status', 'refund_pending')->update(['status' => 'refund_pending']);
                 }
             }
 
@@ -259,9 +356,12 @@ class OnlineCheckoutService
         }
 
         if ($type === 'checkout.session.expired' || $type === 'checkout.session.async_payment_failed') {
-            if ($order->status === 'pending') {
-                $order->update(['status' => $type === 'checkout.session.expired' ? 'expired' : 'failed']);
-            }
+            OnlineOrder::query()
+                ->whereKey($order->id)
+                ->where('status', 'pending')
+                ->update([
+                    'status' => $type === 'checkout.session.expired' ? 'expired' : 'failed',
+                ]);
 
             return;
         }
@@ -285,7 +385,10 @@ class OnlineCheckoutService
         $metadataVendorId = (int) data_get($object, 'metadata.vendor_id', 0);
 
         if (! is_string($paymentIntent) || $paymentIntent === '') {
-            $order->update(['status' => 'refund_required']);
+            OnlineOrder::query()
+                ->whereKey($order->id)
+                ->whereNotIn('status', ['paid', 'refunded'])
+                ->update(['status' => 'refund_required']);
             throw new RuntimeException('Le paiement Stripe ne contient aucun PaymentIntent.');
         }
 
@@ -465,7 +568,10 @@ class OnlineCheckoutService
 
     private function refundUnexpectedPayment(OnlineOrder $order, string $paymentIntent): void
     {
-        $order->update(['status' => 'refund_required']);
+        OnlineOrder::query()
+            ->whereKey($order->id)
+            ->whereNotIn('status', ['paid', 'refunded'])
+            ->update(['status' => 'refund_required']);
 
         try {
             $refund = $this->stripe->request('POST', '/v1/refunds', [
@@ -480,10 +586,13 @@ class OnlineCheckoutService
         }
 
         $refundStatus = $refund['status'] ?? 'pending';
-        $order->update([
-            'stripe_payment_intent_id' => $paymentIntent,
-            'status' => $refundStatus === 'succeeded' ? 'refunded' : ($refundStatus === 'failed' ? 'refund_required' : 'refund_pending'),
-        ]);
+        OnlineOrder::query()
+            ->whereKey($order->id)
+            ->whereIn('status', ['refund_required', 'refund_pending'])
+            ->update([
+                'stripe_payment_intent_id' => $paymentIntent,
+                'status' => $refundStatus === 'succeeded' ? 'refunded' : ($refundStatus === 'failed' ? 'refund_required' : 'refund_pending'),
+            ]);
     }
 
     /**

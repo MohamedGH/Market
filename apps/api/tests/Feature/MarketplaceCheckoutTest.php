@@ -109,6 +109,12 @@ class MarketplaceCheckoutTest extends TestCase
             ->assertJsonPath('total', 9);
 
         $order = OnlineOrder::query()->firstOrFail();
+        $this->withHeaders([])->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 3]],
+            'idempotency_key' => $key,
+        ])->assertStatus(409);
         $this->assertSame('pending', $order->status);
         $this->assertSame('9.00', $order->total);
         $this->assertSame('0.90', $order->platform_fee);
@@ -434,6 +440,82 @@ class MarketplaceCheckoutTest extends TestCase
             && str_contains($request->body(), 'reverse_transfer=true')
             && str_contains($request->body(), 'refund_application_fee=true')
         );
+    }
+
+
+    public function test_late_checkout_and_refund_events_do_not_regress_paid_or_actionable_states(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.webhook_secret' => 'whsec_market_checkout',
+        ]);
+
+        $order = OnlineOrder::query()->create([
+            'vendor_id' => $seller['vendor_id'],
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_checkout_session_id' => 'cs_test_late_expired',
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'subtotal' => 9,
+            'platform_fee' => 0,
+            'total' => 9,
+            'currency' => 'eur',
+            'status' => 'paid',
+            'expires_at' => now()->addMinutes(10),
+            'paid_at' => now(),
+        ]);
+
+        $sendEvent = function (array $event): void {
+            $payload = json_encode($event, JSON_THROW_ON_ERROR);
+            $timestamp = (string) time();
+            $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_checkout');
+
+            $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_STRIPE_SIGNATURE' => $signature,
+            ], $payload)->assertOk()->assertJsonPath('received', true);
+        };
+
+        $sendEvent([
+            'id' => 'evt_late_checkout_expired',
+            'object' => 'event',
+            'type' => 'checkout.session.expired',
+            'data' => ['object' => [
+                'id' => 'cs_test_late_expired',
+                'object' => 'checkout.session',
+                'metadata' => ['market_order_id' => (string) $order->id],
+            ]],
+        ]);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'paid']);
+
+        $order->update(['status' => 'refund_required']);
+        $sendEvent([
+            'id' => 'evt_late_refund_pending',
+            'object' => 'event',
+            'type' => 'refund.updated',
+            'data' => ['object' => [
+                'id' => 're_test_late_refund',
+                'object' => 'refund',
+                'status' => 'pending',
+                'metadata' => ['market_order_id' => (string) $order->id],
+            ]],
+        ]);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'refund_required']);
+
+        $sendEvent([
+            'id' => 'evt_refund_succeeded',
+            'object' => 'event',
+            'type' => 'refund.updated',
+            'data' => ['object' => [
+                'id' => 're_test_late_refund',
+                'object' => 'refund',
+                'status' => 'succeeded',
+                'metadata' => ['market_order_id' => (string) $order->id],
+            ]],
+        ]);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'refunded']);
     }
 
 }

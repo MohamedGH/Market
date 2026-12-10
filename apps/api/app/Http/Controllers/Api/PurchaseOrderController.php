@@ -186,7 +186,7 @@ class PurchaseOrderController extends VendorController
             'idempotency_key' => ['required', 'uuid'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
             'items.*.product_id' => ['required', 'integer', 'distinct'],
-            'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'items.*.quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0', 'max:999999'],
         ]);
 
@@ -318,7 +318,7 @@ class PurchaseOrderController extends VendorController
             'notes' => ['nullable', 'string', 'max:2000'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
             'items.*.purchase_order_item_id' => ['required', 'integer', 'distinct'],
-            'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'items.*.quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'items.*.unit_price' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:999999'],
         ]);
 

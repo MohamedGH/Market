@@ -10,7 +10,7 @@ class TerminalPaymentSession extends Model
 {
     protected $fillable = [
         'vendor_id', 'market_id', 'sale_id', 'idempotency_key', 'stripe_payment_intent_id',
-        'items', 'subtotal', 'discount_total', 'total', 'currency', 'status',
+        'items', 'payload_hash', 'retry_attempts', 'subtotal', 'discount_total', 'total', 'currency', 'status',
         'reader_action_status', 'failure_code', 'failure_message', 'paid_at',
     ];
 

@@ -125,6 +125,12 @@ class StockController extends VendorController
             'idempotency_key' => ['nullable', 'uuid'],
         ]);
 
+        if (round(abs((float) $data['quantity']), 3) < 0.001) {
+            throw ValidationException::withMessages([
+                'quantity' => ['La quantité doit être d’au moins 0,001 unité.'],
+            ]);
+        }
+
         if (in_array($data['movement_type'], ['receipt', 'issue'], true) && (float) $data['quantity'] <= 0) {
             throw ValidationException::withMessages([
                 'quantity' => ['Une entrée ou une sortie doit être exprimée par une quantité positive.'],
@@ -150,12 +156,15 @@ class StockController extends VendorController
         ): array {
             Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
 
+            // The database uniqueness constraint is global, so look up the
+            // key globally as well. A cross-vendor collision is a 409, not a
+            // late unique-constraint exception.
             $existing = StockMovement::query()
-                ->where('vendor_id', $vendor->id)
                 ->where('idempotency_key', $idempotencyKey)
                 ->first();
 
             if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à un autre vendeur.');
                 $expectedDelta = match ($data['movement_type']) {
                     'receipt' => (float) $data['quantity'],
                     'issue' => -(float) $data['quantity'],
@@ -166,7 +175,8 @@ class StockController extends VendorController
                     && (float) $existing->quantity === round($expectedDelta, 3)
                     && $existing->location_type === $locationType
                     && (int) $existing->location_id === (int) $locationId
-                    && (int) ($existing->supplier_id ?? 0) === (int) ($supplier?->id ?? 0);
+                    && (int) ($existing->supplier_id ?? 0) === (int) ($supplier?->id ?? 0)
+                    && (string) ($existing->reason ?? '') === (string) ($data['reason'] ?? '');
 
                 abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un mouvement différent.');
 
@@ -229,7 +239,7 @@ class StockController extends VendorController
             'data' => $movement->load(['product:id,name,unit', 'supplier:id,name', 'market:id,name']),
             'stock_quantity' => $stockQuantity,
             'duplicate' => $duplicate,
-        ], 201);
+        ], $duplicate ? 200 : 201);
     }
 
     public function transfer(Request $request, Vendor $vendor): JsonResponse
@@ -238,7 +248,7 @@ class StockController extends VendorController
 
         $data = $request->validate([
             'product_id' => ['required', 'integer'],
-            'quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'source_market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'destination_market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'reason' => ['nullable', 'string', 'max:120'],
@@ -274,15 +284,16 @@ class StockController extends VendorController
             Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
 
             $existing = StockTransfer::query()
-                ->where('vendor_id', $vendor->id)
                 ->where('idempotency_key', $data['idempotency_key'])
                 ->first();
 
             if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à un autre vendeur.');
                 $sameRequest = (int) $existing->product_id === (int) $product->id
                     && round((float) $existing->quantity, 3) === round((float) $data['quantity'], 3)
                     && (int) ($existing->source_market_id ?? 0) === (int) ($sourceMarketId ?? 0)
-                    && (int) ($existing->destination_market_id ?? 0) === (int) ($destinationMarketId ?? 0);
+                    && (int) ($existing->destination_market_id ?? 0) === (int) ($destinationMarketId ?? 0)
+                    && (string) ($existing->reason ?? '') === (string) ($data['reason'] ?? '');
 
                 abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un transfert différent.');
 

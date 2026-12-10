@@ -110,7 +110,7 @@ class MarketplaceController extends VendorController
             'customer_email' => ['required', 'email', 'max:190'],
             'items' => ['required', 'array', 'min:1', 'max:50'],
             'items.*.product_id' => ['required', 'integer', 'distinct'],
-            'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999'],
+            'items.*.quantity' => ['required', 'numeric', 'min:0.001', 'max:999'],
             'idempotency_key' => ['required', 'uuid'],
         ]);
 

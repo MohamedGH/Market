@@ -183,7 +183,8 @@ class VendorWorkspaceTest extends TestCase
         ];
 
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
-        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertCreated();
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', $payload)->assertOk()
+            ->assertJsonPath('duplicate', true);
 
         $this->assertDatabaseCount('stock_movements', 2);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 7]);
@@ -207,6 +208,8 @@ class VendorWorkspaceTest extends TestCase
             ->assertCreated()->assertJsonPath('data.amount', '18.40');
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', $payload)
             ->assertOk()->assertJsonPath('duplicate', true);
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', array_merge($payload, ['amount' => 19.40]))
+            ->assertStatus(409);
 
         $this->assertDatabaseCount('expenses', 1);
     }
@@ -236,6 +239,8 @@ class VendorWorkspaceTest extends TestCase
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', $payload)->assertCreated();
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', $payload)
             ->assertOk()->assertJsonPath('duplicate', true);
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/losses', array_merge($payload, ['quantity' => 3]))
+            ->assertStatus(409);
 
         $this->assertDatabaseCount('losses', 1);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
@@ -362,6 +367,15 @@ class VendorWorkspaceTest extends TestCase
                 'id' => 'pi_market_terminal_test',
                 'status' => 'requires_payment_method',
             ], 200),
+            'https://api.stripe.com/v1/payment_intents/pi_market_terminal_test' => Http::response([
+                'id' => 'pi_market_terminal_test',
+                'status' => 'requires_payment_method',
+            ], 200),
+            'https://api.stripe.com/v1/terminal/readers/tmr_market_terminal_test' => Http::response([
+                'id' => 'tmr_market_terminal_test',
+                'status' => 'online',
+                'action' => ['status' => 'in_progress'],
+            ], 200),
             'https://api.stripe.com/v1/terminal/readers/tmr_market_terminal_test/process_payment_intent' => Http::response([
                 'id' => 'tmr_market_terminal_test',
                 'action' => [
@@ -390,8 +404,12 @@ class VendorWorkspaceTest extends TestCase
             ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', $payload)
             ->assertOk()
             ->assertJsonPath('data.id', 1);
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', array_merge($payload, [
+                'items' => [['product_id' => $product['id'], 'quantity' => 3]],
+            ]))->assertStatus(409);
 
-        Http::assertSentCount(2);
+        Http::assertSentCount(4);
         Http::assertSent(function ($request): bool {
             return $request->url() === 'https://api.stripe.com/v1/payment_intents'
                 && $request->hasHeader('Stripe-Account', 'acct_market_terminal_test')
@@ -442,8 +460,34 @@ class VendorWorkspaceTest extends TestCase
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', $payload)->assertCreated();
         $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', $payload)
             ->assertOk()->assertJsonPath('duplicate', true);
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', array_merge($payload, [
+            'items' => [['product_id' => $product['id'], 'quantity' => 2]],
+        ]))->assertStatus(409);
 
         $this->assertDatabaseCount('sales', 1);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
     }
+
+    public function test_sale_rejects_quantities_below_the_stock_precision(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Pommes de précision',
+            'price' => 3,
+            'cost_price' => 1,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+            'items' => [['product_id' => $product['id'], 'quantity' => 0.0004]],
+            'payment_method' => 'cash',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertUnprocessable()->assertJsonValidationErrors('items.0.quantity');
+
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 5]);
+    }
+
 }
