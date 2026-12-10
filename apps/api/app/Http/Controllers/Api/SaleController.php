@@ -20,10 +20,9 @@ class SaleController extends VendorController
     {
         $this->authorizeVendor($request, $vendor);
 
-        $sales = $vendor->sales()->with('items')
-            ->latest('sold_at')->limit(100)->get();
-
-        return response()->json(['data' => $sales]);
+        return response()->json([
+            'data' => $vendor->sales()->with('items')->latest('sold_at')->limit(100)->get(),
+        ]);
     }
 
     public function store(Request $request, Vendor $vendor): JsonResponse
@@ -36,41 +35,117 @@ class SaleController extends VendorController
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'items.*.cost_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
-            'discount_total' => ['nullable', 'numeric', 'min:0'],
+            'discount_total' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'payment_method' => ['required', 'in:cash,card,transfer,other'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'idempotency_key' => ['required', 'uuid'],
             'sold_at' => ['nullable', 'date'],
         ]);
 
-        $existing = $vendor->sales()->where('idempotency_key', $data['idempotency_key'])->with('items')->first();
-        if ($existing) {
-            return response()->json(['data' => $existing, 'duplicate' => true]);
-        }
+        // Hash the normalized request, not the current catalogue values. A retry
+        // must match the original request even if a product price has since changed.
+        $canonicalItems = collect($data['items'])->map(fn (array $line): array => [
+            'product_id' => (int) $line['product_id'],
+            'quantity' => number_format(round((float) $line['quantity'], 3), 3, '.', ''),
+            'unit_price' => array_key_exists('unit_price', $line) && $line['unit_price'] !== null
+                ? number_format(round((float) $line['unit_price'], 2), 2, '.', '')
+                : null,
+            'cost_price' => array_key_exists('cost_price', $line) && $line['cost_price'] !== null
+                ? number_format(round((float) $line['cost_price'], 2), 2, '.', '')
+                : null,
+        ])->all();
+        usort($canonicalItems, fn (array $left, array $right): int => strcmp(
+            json_encode($left, JSON_THROW_ON_ERROR),
+            json_encode($right, JSON_THROW_ON_ERROR),
+        ));
 
-        $productIds = collect($data['items'])->pluck('product_id')->unique();
-        $products = $vendor->products()
-            ->whereIn('id', $productIds)
-            ->where('is_active', true)
-            ->get()
-            ->keyBy('id');
+        $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
+        $payloadHash = hash('sha256', json_encode([
+            'items' => $canonicalItems,
+            'discount_total' => number_format(round((float) ($data['discount_total'] ?? 0), 2), 2, '.', ''),
+            'payment_method' => $data['payment_method'],
+            'market_id' => $marketId,
+            'sold_at' => $data['sold_at'] ?? null,
+        ], JSON_THROW_ON_ERROR));
 
-        if ($products->count() !== $productIds->count()) {
-            throw ValidationException::withMessages(['items' => ['Un ou plusieurs produits ne sont pas accessibles dans ce compte vendeur.']]);
-        }
+        [$sale, $duplicate] = DB::transaction(function () use ($vendor, $data, $canonicalItems, $marketId, $payloadHash): array {
+            // Serialize sale creation for this seller, then lock stock rows in a
+            // stable product order to avoid double decrements and deadlocks.
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
 
-        $sale = DB::transaction(function () use ($vendor, $data, $products): Sale {
-            $subtotal = 0.0;
+            $existing = Sale::query()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->first();
+
+            if ($existing) {
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre vente.');
+                abort_unless(
+                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
+                    409,
+                    'Cette clé d’idempotence a déjà été utilisée pour une vente différente.',
+                );
+
+                return [$existing->load('items'), true];
+            }
+
+            if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
+                throw ValidationException::withMessages([
+                    'market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.'],
+                ]);
+            }
+
+            $productIds = collect($canonicalItems)->pluck('product_id')->unique()->values();
+            $products = $vendor->products()
+                ->whereIn('id', $productIds)
+                ->where('is_active', true)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            if ($products->count() !== $productIds->count()) {
+                throw ValidationException::withMessages([
+                    'items' => ['Un ou plusieurs produits ne sont pas accessibles dans ce compte vendeur.'],
+                ]);
+            }
+
+            $locationType = $marketId !== null ? 'market' : 'vendor';
+            $locationId = $marketId ?? $vendor->id;
+            $requiredByProduct = collect($canonicalItems)
+                ->groupBy('product_id')
+                ->map(fn ($lines): float => round($lines->sum(fn (array $line): float => (float) $line['quantity']), 3));
+
+            $stocks = StockItem::query()
+                ->whereIn('product_id', $productIds)
+                ->where('location_type', $locationType)
+                ->where('location_id', $locationId)
+                ->orderBy('product_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('product_id');
+
+            foreach ($requiredByProduct as $productId => $requiredQuantity) {
+                $stock = $stocks->get((int) $productId);
+                $product = $products->get((int) $productId);
+
+                if (! $stock || (float) $stock->quantity < $requiredQuantity) {
+                    throw ValidationException::withMessages([
+                        'items' => ['Stock insuffisant pour le produit : '.$product->name.'.'],
+                    ]);
+                }
+            }
+
             $preparedItems = [];
+            $subtotal = 0.0;
 
-            foreach ($data['items'] as $line) {
+            foreach ($canonicalItems as $line) {
                 /** @var Product $product */
-                $product = $products->get($line['product_id']);
+                $product = $products->get((int) $line['product_id']);
                 $quantity = (float) $line['quantity'];
                 // Offline sales carry the price observed by the seller at checkout time.
-                // Online clients may omit it and keep using the authoritative catalog price.
-                $unitPrice = isset($line['unit_price']) ? (float) $line['unit_price'] : (float) $product->price;
-                $costPrice = isset($line['cost_price']) ? (float) $line['cost_price'] : (float) $product->cost_price;
+                // If omitted, the current server-side catalogue remains authoritative.
+                $unitPrice = $line['unit_price'] !== null ? (float) $line['unit_price'] : (float) $product->price;
+                $costPrice = $line['cost_price'] !== null ? (float) $line['cost_price'] : (float) $product->cost_price;
                 $lineTotal = round($unitPrice * $quantity, 2);
                 $subtotal += $lineTotal;
                 $preparedItems[] = [
@@ -82,23 +157,20 @@ class SaleController extends VendorController
                 ];
             }
 
-            $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
-            if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
-                throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
-            }
-            $locationType = $marketId !== null ? 'market' : 'vendor';
-            $locationId = $marketId ?? $vendor->id;
-
-            $discount = (float) ($data['discount_total'] ?? 0);
+            $subtotal = round($subtotal, 2);
+            $discount = round((float) ($data['discount_total'] ?? 0), 2);
             if ($discount > $subtotal) {
-                throw ValidationException::withMessages(['discount_total' => ['La remise ne peut pas dépasser le sous-total.']]);
+                throw ValidationException::withMessages([
+                    'discount_total' => ['La remise ne peut pas dépasser le sous-total.'],
+                ]);
             }
 
             $sale = $vendor->sales()->create([
-                'market_id' => $data['market_id'] ?? null,
+                'market_id' => $marketId,
                 'reference' => 'MC-'.now()->format('Ymd').'-'.Str::upper(Str::random(7)),
                 'idempotency_key' => $data['idempotency_key'],
-                'subtotal' => round($subtotal, 2),
+                'payload_hash' => $payloadHash,
+                'subtotal' => $subtotal,
                 'discount_total' => $discount,
                 'total' => round($subtotal - $discount, 2),
                 'payment_method' => $data['payment_method'],
@@ -106,24 +178,29 @@ class SaleController extends VendorController
                 'sold_at' => isset($data['sold_at']) ? Carbon::parse($data['sold_at']) : now(),
             ]);
 
+            foreach ($requiredByProduct as $productId => $requiredQuantity) {
+                $stock = $stocks->get((int) $productId);
+                $stock->update([
+                    'quantity' => round((float) $stock->quantity - $requiredQuantity, 3),
+                ]);
+
+                StockMovement::create([
+                    'product_id' => (int) $productId,
+                    'vendor_id' => $vendor->id,
+                    'market_id' => $marketId,
+                    'location_type' => $locationType,
+                    'location_id' => $locationId,
+                    'movement_type' => 'sale',
+                    'quantity' => -$requiredQuantity,
+                    'reason' => 'Vente '.$sale->reference,
+                    'idempotency_key' => (string) Str::uuid(),
+                    'occurred_at' => now(),
+                ]);
+            }
+
             foreach ($preparedItems as $line) {
                 /** @var Product $product */
                 $product = $line['product'];
-                $stock = StockItem::query()
-                    ->where('product_id', $product->id)
-                    ->where('location_type', $locationType)
-                    ->where('location_id', $locationId)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $stock || (float) $stock->quantity < $line['quantity']) {
-                    throw ValidationException::withMessages([
-                        'items' => ['Stock insuffisant pour le produit : '.$product->name.'.'],
-                    ]);
-                }
-
-                $stock->update(['quantity' => round((float) $stock->quantity - $line['quantity'], 3)]);
-
                 $sale->items()->create([
                     'product_id' => $product->id,
                     'label' => $product->name,
@@ -132,24 +209,11 @@ class SaleController extends VendorController
                     'cost_price' => $line['cost_price'],
                     'line_total' => $line['line_total'],
                 ]);
-
-                StockMovement::create([
-                    'product_id' => $product->id,
-                    'vendor_id' => $vendor->id,
-                    'market_id' => $marketId,
-                    'location_type' => $locationType,
-                    'location_id' => $locationId,
-                    'movement_type' => 'sale',
-                    'quantity' => -$line['quantity'],
-                    'reason' => 'Vente '.$sale->reference,
-                    'idempotency_key' => (string) Str::uuid(),
-                    'occurred_at' => now(),
-                ]);
             }
 
-            return $sale->load('items');
-        });
+            return [$sale->load('items'), false];
+        }, 3);
 
-        return response()->json(['data' => $sale], 201);
+        return response()->json(['data' => $sale, 'duplicate' => $duplicate], $duplicate ? 200 : 201);
     }
 }
