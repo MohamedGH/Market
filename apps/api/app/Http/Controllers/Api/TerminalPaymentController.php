@@ -181,7 +181,6 @@ class TerminalPaymentController extends VendorController
 
             foreach ($grouped as $productId => $quantity) {
                 $stock = $lockedStocks->get((int) $productId);
-                $product = $vendor->products()->whereKey($productId)->first();
                 if (! $stock || (float) $stock->quantity < $quantity) {
                     throw ValidationException::withMessages([
                         'items' => ['Le stock disponible a changé. Vérifiez le panier avant de relancer le paiement.'],
