@@ -436,4 +436,30 @@ class MarketplaceCheckoutTest extends TestCase
         );
     }
 
+
+    public function test_checkout_idempotency_rejects_reuse_with_a_different_cart(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_idempotency_checkout');
+        $key = (string) Str::uuid();
+
+        $payload = [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+            'idempotency_key' => $key,
+        ];
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', $payload)
+            ->assertCreated();
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', array_merge($payload, [
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+        ]))->assertStatus(409);
+
+        $this->assertDatabaseCount('online_orders', 1);
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $seller['product_id'], 'quantity' => 5]);
+    }
+
 }
