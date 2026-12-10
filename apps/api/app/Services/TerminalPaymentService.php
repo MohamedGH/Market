@@ -148,18 +148,26 @@ class TerminalPaymentService
             );
 
             $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
-            $session->fresh()->update([
-                'status' => 'in_progress',
-                'reader_action_status' => $action['status'] ?? 'in_progress',
-                'failure_code' => null,
-                'failure_message' => null,
-            ]);
+            TerminalPaymentSession::query()
+                ->whereKey($session->id)
+                ->where('status', 'retrying')
+                ->update([
+                    'status' => 'in_progress',
+                    'reader_action_status' => $action['status'] ?? 'in_progress',
+                    'failure_code' => null,
+                    'failure_message' => null,
+                    'updated_at' => now(),
+                ]);
         } catch (Throwable $exception) {
-            $session->fresh()->update([
-                'status' => 'failed',
-                'failure_code' => 'stripe_retry_failed',
-                'failure_message' => 'La nouvelle tentative n’a pas pu être confirmée. Vérifiez l’état du lecteur avant de relancer.',
-            ]);
+            TerminalPaymentSession::query()
+                ->whereKey($session->id)
+                ->where('status', 'retrying')
+                ->update([
+                    'status' => 'failed',
+                    'failure_code' => 'stripe_retry_failed',
+                    'failure_message' => 'La nouvelle tentative n’a pas pu être confirmée. Vérifiez l’état du lecteur avant de relancer.',
+                    'updated_at' => now(),
+                ]);
 
             throw $exception;
         }
