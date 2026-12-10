@@ -19,6 +19,20 @@ Le dépôt contient désormais un premier **espace vendeur connecté** à l'API 
 
 La boutique consommateur /shop est connectée au catalogue, aux commandes et aux paiements Stripe Checkout. Les espaces organisateur et administration restent des aperçus de démonstration.
 
+
+## Commandes fournisseurs et réapprovisionnement
+
+Le portail vendeur propose un module d'approvisionnement rattaché à la gestion des stocks :
+
+- Les propositions de réapprovisionnement utilisent le seuil défini par emplacement, un objectif de deux fois ce seuil et les quantités encore attendues sur les commandes ouvertes.
+- Les fiches fournisseur peuvent associer des références fournisseur à des produits, avec prix indicatif, quantité minimale, délai d'approvisionnement et fournisseur préféré.
+- Les bons de commande sont créés en brouillon, puis confirmés comme commandés après leur transmission. Ils sont liés à un dépôt central ou à un marché précis.
+- Les livraisons peuvent être enregistrées en plusieurs réceptions. Chaque réception est atomique, contrôlée contre le reliquat de commande et protégée contre les doubles soumissions par une clé d'idempotence.
+- Chaque réception met à jour le stock de l'emplacement prévu, le coût d'achat courant du produit et l'historique des prix réellement reçus par fournisseur.
+- Une commande déjà réceptionnée ou partiellement réceptionnée ne peut pas être annulée via le parcours standard.
+
+Les commandes sont accessibles depuis « Commandes fournisseurs » dans l'espace vendeur. Les données sont propres à chaque vendeur et les marchés de livraison doivent être associés à son compte.
+
 ## Stack
 
 - Frontend : React 19, TypeScript, Vite 8.

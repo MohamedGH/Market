@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\ExpenseController;
 use App\Http\Controllers\Api\LossController;
 use App\Http\Controllers\Api\MarketplaceController;
 use App\Http\Controllers\Api\ProductController;
+use App\Http\Controllers\Api\PurchaseOrderController;
 use App\Http\Controllers\Api\SaleController;
 use App\Http\Controllers\Api\StockController;
 use App\Http\Controllers\Api\StockInventoryController;
@@ -80,9 +81,20 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/stock/inventories/{inventory}/finalize', [StockInventoryController::class, 'finalize']);
 
         Route::get('/suppliers', [SupplierController::class, 'index']);
+        Route::get('/suppliers/{supplier}/products', [SupplierController::class, 'productIndex']);
+        Route::put('/suppliers/{supplier}/products/{product}', [SupplierController::class, 'upsertProduct']);
         Route::post('/suppliers', [SupplierController::class, 'store']);
         Route::patch('/suppliers/{supplier}', [SupplierController::class, 'update']);
         Route::delete('/suppliers/{supplier}', [SupplierController::class, 'destroy']);
+
+        Route::get('/purchase-orders/suggestions', [PurchaseOrderController::class, 'suggestions']);
+        Route::get('/purchase-orders/price-history', [PurchaseOrderController::class, 'priceHistory']);
+        Route::get('/purchase-orders', [PurchaseOrderController::class, 'index']);
+        Route::post('/purchase-orders', [PurchaseOrderController::class, 'store']);
+        Route::get('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'show']);
+        Route::post('/purchase-orders/{purchaseOrder}/order', [PurchaseOrderController::class, 'markOrdered']);
+        Route::post('/purchase-orders/{purchaseOrder}/cancel', [PurchaseOrderController::class, 'cancel']);
+        Route::post('/purchase-orders/{purchaseOrder}/receipts', [PurchaseOrderController::class, 'receive']);
 
         Route::get('/sales', [SaleController::class, 'index']);
         Route::post('/sales', [SaleController::class, 'store']);

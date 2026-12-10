@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign,
+  Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign, ClipboardList,
   LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart, ShoppingBag,
   Store, TrendingDown, TrendingUp, X, CreditCard,
 } from "lucide-react";
@@ -8,6 +8,7 @@ import { ApiError, apiRequest } from "../lib/api";
 import type { VendorProfile, AuthUser } from "../auth/types";
 import StripePaymentsSettings from "./StripePaymentsSettings";
 import StockManagement from "./StockManagement";
+import PurchaseOrders from "./PurchaseOrders";
 import {
   enqueueOfflineOperation, failOfflineOperation, listOfflineOperations,
   loadVendorSnapshot, removeOfflineOperation, retryOfflineOperations,
@@ -44,7 +45,7 @@ type Dashboard = {
   date: string; revenue: number; sales_count: number; average_basket: number; cost_of_goods: number;
   losses_cost: number; expenses: number; estimated_result: number; low_stock_count: number; active_products_count: number;
 };
-type View = "overview" | "products" | "stock" | "sales" | "orders" | "losses" | "expenses" | "profitability" | "payments";
+type View = "overview" | "products" | "stock" | "supplier-orders" | "sales" | "orders" | "losses" | "expenses" | "profitability" | "payments";
 type Modal = "product" | "sale" | "stock" | "loss" | "expense" | null;
 
 const currency = (value: number | string) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(Number(value) || 0);
@@ -59,6 +60,7 @@ const nav: { id: View; label: string; icon: typeof Store }[] = [
   { id: "overview", label: "Vue d'ensemble", icon: Activity },
   { id: "products", label: "Produits", icon: Package },
   { id: "stock", label: "Stocks", icon: Boxes },
+  { id: "supplier-orders", label: "Commandes fournisseurs", icon: ClipboardList },
   { id: "sales", label: "Ventes & caisse", icon: ShoppingCart },
   { id: "orders", label: "Commandes en ligne", icon: ShoppingBag },
   { id: "losses", label: "Pertes & invendus", icon: TrendingDown },
@@ -736,6 +738,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           </section>}
 
           {!loading && view === "stock" && <StockManagement token={token} vendorId={vendor.id} marketId={stockMarketId} onMarketChange={setStockMarketId} />}
+
+          {!loading && view === "supplier-orders" && <PurchaseOrders token={token} vendorId={vendor.id} marketId={stockMarketId} onMarketChange={setStockMarketId} />}
 
           {!loading && view === "sales" && <section className="seller-panel">
             <div className="seller-panel-heading"><div><h2>Historique des ventes</h2><p>Les 100 dernières transactions, y compris les ventes locales en attente</p></div><div className="seller-heading-actions"><button className="seller-secondary" onClick={exportSalesCsv}><Receipt size={14} /> Exporter CSV</button><button className="seller-primary" onClick={() => openModal("sale")}><Plus size={15} /> Nouvelle vente</button></div></div>
