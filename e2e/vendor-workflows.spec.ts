@@ -409,7 +409,7 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
   await page.getByLabel("Fournisseur").selectOption("4");
   await page.getByLabel("Motif").fill("Réception de recette navigateur");
   await capture(page, testInfo, "stocks-mouvement-ouvert.png");
-  await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await page.locator(".seller-stock-modal").getByRole("button", { name: "Enregistrer", exact: true }).click();
 
   await expect(page.getByText("Entrée de stock enregistrée.")).toBeVisible();
   expect(apiState.createdMovements).toHaveLength(1);
