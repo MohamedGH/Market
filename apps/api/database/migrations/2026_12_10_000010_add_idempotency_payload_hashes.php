@@ -19,10 +19,26 @@ return new class extends Migration
         Schema::table('expenses', function (Blueprint $table): void {
             $table->char('payload_hash', 64)->nullable()->after('idempotency_key');
         });
+
+        Schema::table('online_orders', function (Blueprint $table): void {
+            $table->char('payload_hash', 64)->nullable()->after('idempotency_key');
+        });
+
+        Schema::table('terminal_payment_sessions', function (Blueprint $table): void {
+            $table->char('payload_hash', 64)->nullable()->after('idempotency_key');
+        });
     }
 
     public function down(): void
     {
+        Schema::table('terminal_payment_sessions', function (Blueprint $table): void {
+            $table->dropColumn('payload_hash');
+        });
+
+        Schema::table('online_orders', function (Blueprint $table): void {
+            $table->dropColumn('payload_hash');
+        });
+
         Schema::table('expenses', function (Blueprint $table): void {
             $table->dropColumn('payload_hash');
         });
