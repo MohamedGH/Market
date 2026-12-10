@@ -8,6 +8,10 @@
     "dev": "pnpm --filter @marche-connect/web dev",
     "build": "pnpm --filter @marche-connect/web build",
     "typecheck": "pnpm --filter @marche-connect/web typecheck",
-    "test": "pnpm --filter @marche-connect/web test"
+    "test": "pnpm --filter @marche-connect/web test",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
   }
 }

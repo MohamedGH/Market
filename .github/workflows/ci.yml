@@ -26,6 +26,33 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  browser-e2e:
+    name: Browser — visual journey desktop and mobile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.8.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --no-frozen-lockfile
+      - name: Install Chromium and system dependencies
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run desktop and mobile browser journeys
+        run: pnpm test:e2e
+      - name: Publish screenshots, traces and HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-browser-recipe-${{ github.run_id }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: warn
+          retention-days: 14
+
   api-manifest:
     name: API — Composer manifest
     runs-on: ubuntu-latest
