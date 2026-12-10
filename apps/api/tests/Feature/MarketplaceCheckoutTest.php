@@ -109,6 +109,12 @@ class MarketplaceCheckoutTest extends TestCase
             ->assertJsonPath('total', 9);
 
         $order = OnlineOrder::query()->firstOrFail();
+        $this->withHeaders([])->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 3]],
+            'idempotency_key' => $key,
+        ])->assertStatus(409);
         $this->assertSame('pending', $order->status);
         $this->assertSame('9.00', $order->total);
         $this->assertSame('0.90', $order->platform_fee);
