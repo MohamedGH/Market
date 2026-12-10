@@ -34,12 +34,25 @@ type Sale = {
   items: Array<{ id: number; label: string; quantity: number; unit_price: number; line_total: number }>;
 };
 
+type Movement = {
+  id: number;
+  product_id: number;
+  movement_type: string;
+  quantity: number;
+  reason: string | null;
+  occurred_at: string;
+  product?: { name: string; unit: string };
+  supplier?: { id: number; name: string } | null;
+};
+
 type MockApiState = {
   products: Product[];
   stock: Stock[];
+  movements: Movement[];
   sales: Sale[];
   createdProducts: Record<string, unknown>[];
   createdSales: Record<string, unknown>[];
+  createdMovements: Record<string, unknown>[];
 };
 
 async function fulfill(route: Parameters<Parameters<Page["route"]>[1]>[0], status: number, payload: unknown) {
@@ -76,6 +89,16 @@ async function installMockApi(page: Page): Promise<MockApiState> {
       is_low: false,
       market_id: null,
     }],
+    movements: [{
+      id: 31,
+      product_id: 11,
+      movement_type: "receipt",
+      quantity: 10,
+      reason: "Réception initiale",
+      occurred_at: "2026-12-10T08:30:00.000Z",
+      product: { name: product.name, unit: product.unit },
+      supplier: { id: 4, name: "Ferme du Nord" },
+    }],
     sales: [{
       id: 90,
       reference: "V-2026-0090",
@@ -86,6 +109,7 @@ async function installMockApi(page: Page): Promise<MockApiState> {
     }],
     createdProducts: [],
     createdSales: [],
+    createdMovements: [],
   };
 
   await page.route("**/api/**", async (route) => {
@@ -143,18 +167,37 @@ async function installMockApi(page: Page): Promise<MockApiState> {
 
     if (endpoint === "/stock" && method === "GET") return fulfill(route, 200, { data: state.stock });
     if (endpoint === "/stock/movements" && method === "GET") {
-      return fulfill(route, 200, {
-        data: [{
-          id: 31,
-          product_id: 11,
-          movement_type: "receipt",
-          quantity: 10,
-          reason: "Réception de test",
-          occurred_at: "2026-12-10T08:30:00.000Z",
-          product: { name: "Pommes Boskoop", unit: "kg" },
-          supplier: { id: 4, name: "Ferme du Nord" },
-        }],
-      });
+      return fulfill(route, 200, { data: state.movements });
+    }
+    if (endpoint === "/stock/movements" && method === "POST") {
+      const body = request.postDataJSON() as {
+        product_id: number;
+        movement_type: "receipt" | "issue" | "adjustment";
+        quantity: number;
+        reason: string | null;
+        supplier_id: number | null;
+      };
+      state.createdMovements.push(body as Record<string, unknown>);
+      const productRow = state.products.find((candidate) => candidate.id === body.product_id);
+      const stockRow = state.stock.find((candidate) => candidate.product_id === body.product_id);
+      const delta = body.movement_type === "issue" ? -body.quantity : body.quantity;
+      if (stockRow) {
+        stockRow.quantity += delta;
+        stockRow.is_low = stockRow.quantity <= stockRow.alert_threshold;
+      }
+      if (productRow) productRow.stock_quantity += delta;
+      const movement: Movement = {
+        id: 32,
+        product_id: body.product_id,
+        movement_type: body.movement_type,
+        quantity: body.movement_type === "issue" ? -body.quantity : body.quantity,
+        reason: body.reason,
+        occurred_at: new Date().toISOString(),
+        product: productRow ? { name: productRow.name, unit: productRow.unit } : undefined,
+        supplier: body.supplier_id === 4 ? { id: 4, name: "Ferme du Nord" } : null,
+      };
+      state.movements.unshift(movement);
+      return fulfill(route, 201, { data: movement });
     }
     if (endpoint === "/stock/inventories" && method === "GET") return fulfill(route, 200, { data: [] });
     if (endpoint === "/suppliers" && method === "GET") {
@@ -352,8 +395,27 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
   await page.getByRole("tab", { name: "Stock et alertes" }).click();
   await page.getByRole("button", { name: "Entrée / sortie" }).click();
   await expect(page.getByRole("heading", { name: "Mouvement de stock" })).toBeVisible();
-  await expect(page.getByLabel("Produit")).toBeVisible();
+  await page.getByLabel("Produit").selectOption("11");
+  await page.getByLabel("Opération").selectOption("receipt");
+  await page.getByLabel("Quantité").fill("5");
+  await page.getByLabel("Fournisseur").selectOption("4");
+  await page.getByLabel("Motif").fill("Réception de recette navigateur");
   await capture(page, testInfo, "stocks-mouvement-ouvert.png");
+  await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
+
+  await expect(page.getByText("Entrée de stock enregistrée.")).toBeVisible();
+  expect(apiState.createdMovements).toHaveLength(1);
+  expect(apiState.createdMovements[0]).toMatchObject({
+    product_id: 11,
+    movement_type: "receipt",
+    quantity: 5,
+    supplier_id: 4,
+  });
+  expect(apiState.stock[0].quantity).toBe(29);
+
+  await page.getByRole("tab", { name: "Historique" }).click();
+  await expect(page.getByText("Réception de recette navigateur")).toBeVisible();
+  await capture(page, testInfo, "stocks-apres-mouvement.png");
   await expectNoHorizontalOverflow(page);
 });
 
