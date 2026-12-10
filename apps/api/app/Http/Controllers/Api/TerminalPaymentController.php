@@ -40,7 +40,7 @@ class TerminalPaymentController extends VendorController
         $data = $request->validate([
             'items' => ['required', 'array', 'min:1', 'max:100'],
             'items.*.product_id' => ['required', 'integer'],
-            'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
+            'items.*.quantity' => ['required', 'numeric', 'min:0.001', 'max:999999'],
             'discount_total' => ['nullable', 'numeric', 'min:0'],
             'idempotency_key' => ['required', 'uuid'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
