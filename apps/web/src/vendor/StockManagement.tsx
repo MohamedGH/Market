@@ -363,12 +363,22 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
       {notice && <div className="seller-stock-message success"><span>{notice}</span><button onClick={() => setNotice("")}>Fermer</button></div>}
       {loading && <div className="seller-loading"><span className="seller-spinner" /> Chargement du stock…</div>}
 
-      <div className="seller-stock-tabs" role="tablist" aria-label="Sections de gestion du stock">
-        <button className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")}><Package size={15} /> Stock et alertes</button>
-        <button className={tab === "movements" ? "active" : ""} onClick={() => setTab("movements")}><History size={15} /> Historique</button>
-        <button className={tab === "inventories" ? "active" : ""} onClick={() => setTab("inventories")}><ClipboardCheck size={15} /> Inventaires</button>
-        <button className={tab === "suppliers" ? "active" : ""} onClick={() => setTab("suppliers")}><Truck size={15} /> Fournisseurs</button>
+      <div className="seller-stock-tabs" role="tablist" aria-label="Sections de gestion du stock" onKeyDown={(event) => {
+        const tabs: Tab[] = ["overview", "movements", "inventories", "suppliers"];
+        const current = tabs.indexOf(tab);
+        const next = event.key === "ArrowRight" ? (current + 1) % tabs.length : event.key === "ArrowLeft" ? (current - 1 + tabs.length) % tabs.length : current;
+        if (next !== current) {
+          event.preventDefault();
+          setTab(tabs[next]);
+          requestAnimationFrame(() => document.getElementById("stock-tab-" + tabs[next])?.focus());
+        }
+      }}>
+        <button id="stock-tab-overview" type="button" role="tab" aria-selected={tab === "overview"} aria-controls="stock-tab-panel" tabIndex={tab === "overview" ? 0 : -1} className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")}><Package size={15} /> Stock et alertes</button>
+        <button id="stock-tab-movements" type="button" role="tab" aria-selected={tab === "movements"} aria-controls="stock-tab-panel" tabIndex={tab === "movements" ? 0 : -1} className={tab === "movements" ? "active" : ""} onClick={() => setTab("movements")}><History size={15} /> Historique</button>
+        <button id="stock-tab-inventories" type="button" role="tab" aria-selected={tab === "inventories"} aria-controls="stock-tab-panel" tabIndex={tab === "inventories" ? 0 : -1} className={tab === "inventories" ? "active" : ""} onClick={() => setTab("inventories")}><ClipboardCheck size={15} /> Inventaires</button>
+        <button id="stock-tab-suppliers" type="button" role="tab" aria-selected={tab === "suppliers"} aria-controls="stock-tab-panel" tabIndex={tab === "suppliers" ? 0 : -1} className={tab === "suppliers" ? "active" : ""} onClick={() => setTab("suppliers")}><Truck size={15} /> Fournisseurs</button>
       </div>
+      <div id="stock-tab-panel" role="tabpanel" aria-labelledby={"stock-tab-" + tab} tabIndex={0}>
 
       {!loading && tab === "overview" && <>
         <div className="seller-stock-metrics">
@@ -391,9 +401,9 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
             {visibleStock.map((item) => <tr key={item.product_id}>
               <td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td>
               <td className="seller-amount">{number(item.quantity)} {item.unit}</td>
-              <td><input className="seller-stock-threshold" type="number" min="0" step="0.001" value={thresholdValues[item.product_id] ?? String(item.alert_threshold)} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /></td>
+              <td><label className="seller-stock-threshold-field"><input aria-label={"Seuil d'alerte pour " + item.name} className="seller-stock-threshold" type="number" min="0" step="0.001" value={thresholdValues[item.product_id] ?? String(item.alert_threshold)} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /><span>{item.unit}</span></label></td>
               <td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td>
-              <td><button className="seller-stock-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy}><Save size={14} /> Enregistrer</button></td>
+              <td><button className="seller-stock-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy || (thresholdValues[item.product_id] ?? String(item.alert_threshold)) === String(item.alert_threshold)}><Save size={14} /> Enregistrer</button></td>
             </tr>)}
           </tbody></table></div> : <div className="seller-stock-empty">Aucun produit ne correspond à cette recherche.</div> : <div className="seller-stock-empty">Aucun produit actif dans votre catalogue.</div>}
         </section>
@@ -453,6 +463,7 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
         </section>
       </div>}
 
+      </div>
       {movementOpen && <div className="seller-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setMovementOpen(false); }}>
         <form className="seller-modal seller-stock-modal" onSubmit={(event) => void submitMovement(event)}>
           <div className="seller-modal-heading"><div><span>APPROVISIONNEMENT</span><h2>Mouvement de stock</h2></div><button type="button" onClick={() => setMovementOpen(false)}>×</button></div>
