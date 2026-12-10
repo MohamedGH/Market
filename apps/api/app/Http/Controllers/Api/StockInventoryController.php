@@ -164,8 +164,18 @@ class StockInventoryController extends VendorController
 
                 $stock = StockItem::query()->whereKey($stock->id)->lockForUpdate()->firstOrFail();
                 $counted = round((float) $item->counted_quantity, 3);
-                $actualDelta = round($counted - (float) $stock->quantity, 3);
-                $variance = round($counted - (float) $item->expected_quantity, 3);
+                $currentQuantity = round((float) $stock->quantity, 3);
+                $expectedQuantity = round((float) $item->expected_quantity, 3);
+
+                // Do not overwrite sales, receipts or losses recorded after the inventory snapshot.
+                if ($currentQuantity !== $expectedQuantity) {
+                    throw ValidationException::withMessages([
+                        'items' => ["Le stock de {$item->product->name} a changé depuis le début de l’inventaire. Actualisez le comptage avant de clôturer."],
+                    ]);
+                }
+
+                $actualDelta = round($counted - $currentQuantity, 3);
+                $variance = round($counted - $expectedQuantity, 3);
 
                 $stock->update(['quantity' => $counted]);
                 $item->update(['difference' => $variance]);
