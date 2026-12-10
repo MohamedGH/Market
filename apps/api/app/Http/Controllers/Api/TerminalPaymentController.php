@@ -149,7 +149,7 @@ class TerminalPaymentController extends VendorController
                         'quantity' => number_format(round((float) $item['quantity'], 3), 3, '.', ''),
                     ])->sortBy('product_id')->values()->all();
                     abort_unless(
-                        $existing->market_id === $marketId
+                        (int) ($existing->market_id ?? 0) === (int) ($marketId ?? 0)
                         && round((float) $existing->discount_total, 2) === $discount
                         && $storedItems === $grouped->map(fn (float $quantity, int|string $productId): array => [
                             'product_id' => (int) $productId,
