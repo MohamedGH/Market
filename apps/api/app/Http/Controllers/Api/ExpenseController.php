@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Models\Expense;
 use App\Models\Vendor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ExpenseController extends VendorController
 {
@@ -26,21 +29,44 @@ class ExpenseController extends VendorController
             'label' => ['required', 'string', 'max:160'],
             'amount' => ['required', 'numeric', 'gt:0', 'max:99999999'],
             'spent_on' => ['required', 'date'],
-            'idempotency_key' => ['nullable', 'uuid'],
+            'idempotency_key' => ['required', 'uuid'],
         ]);
 
-        if (! empty($data['idempotency_key'])) {
-            $existing = $vendor->expenses()
-                ->where('idempotency_key', $data['idempotency_key'])
-                ->first();
+        $idempotencyKey = $data['idempotency_key'];
+        $payloadHash = hash('sha256', json_encode([
+            'category' => $data['category'],
+            'label' => $data['label'],
+            'amount' => number_format(round((float) $data['amount'], 2), 2, '.', ''),
+            'spent_on' => $data['spent_on'],
+        ], JSON_THROW_ON_ERROR));
 
+        [$expense, $duplicate] = DB::transaction(function () use ($vendor, $data, $idempotencyKey, $payloadHash): array {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
+            $existing = Expense::query()->where('idempotency_key', $idempotencyKey)->first();
             if ($existing) {
-                return response()->json(['data' => $existing, 'duplicate' => true]);
+                abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre dépense.');
+                abort_unless(
+                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
+                    409,
+                    'Cette clé d’idempotence a déjà été utilisée pour une dépense différente.',
+                );
+
+                return [$existing, true];
             }
-        }
 
-        $expense = $vendor->expenses()->create($data);
+            $expense = $vendor->expenses()->create([
+                'category' => $data['category'],
+                'label' => $data['label'],
+                'amount' => round((float) $data['amount'], 2),
+                'spent_on' => $data['spent_on'],
+                'idempotency_key' => $idempotencyKey,
+                'payload_hash' => $payloadHash,
+            ]);
 
-        return response()->json(['data' => $expense], 201);
+            return [$expense, false];
+        }, 3);
+
+        return response()->json(['data' => $expense, 'duplicate' => $duplicate], $duplicate ? 200 : 201);
     }
 }
