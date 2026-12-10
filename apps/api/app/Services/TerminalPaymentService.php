@@ -153,9 +153,21 @@ class TerminalPaymentService
 
                 $existingSale = Sale::query()
                     ->where('idempotency_key', $lockedSession->idempotency_key)
+                    ->lockForUpdate()
                     ->first();
 
+                $salePayloadHash = hash('sha256', 'terminal-payment:'.$lockedSession->id.':'.$lockedSession->idempotency_key);
+
                 if ($existingSale) {
+                    abort_unless(
+                        (int) $existingSale->vendor_id === (int) $vendor->id
+                        && $existingSale->payment_method === 'card'
+                        && round((float) $existingSale->total, 2) === round((float) $lockedSession->total, 2)
+                        && ($existingSale->payload_hash === null || hash_equals($existingSale->payload_hash, $salePayloadHash)),
+                        409,
+                        'La clé de paiement est déjà associée à une vente différente.',
+                    );
+
                     $lockedSession->update([
                         'sale_id' => $existingSale->id,
                         'status' => 'paid',
@@ -203,6 +215,7 @@ class TerminalPaymentService
                     'market_id' => $lockedSession->market_id,
                     'reference' => 'MC-'.now()->format('Ymd').'-'.Str::upper(Str::random(7)),
                     'idempotency_key' => $lockedSession->idempotency_key,
+                    'payload_hash' => $salePayloadHash,
                     'subtotal' => $lockedSession->subtotal,
                     'discount_total' => $lockedSession->discount_total,
                     'total' => $lockedSession->total,
