@@ -403,10 +403,32 @@ class StockController extends VendorController
         $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
         [$locationType, $locationId] = $this->location($vendor, $marketId);
 
-        $stock = StockItem::query()->updateOrCreate(
-            ['product_id' => $product->id, 'location_type' => $locationType, 'location_id' => $locationId],
-            ['alert_threshold' => $data['alert_threshold']]
-        );
+        $stock = DB::transaction(function () use ($vendor, $product, $locationType, $locationId, $data): StockItem {
+            // Use the same vendor-first lock order as sales, receipts and
+            // inventory operations so concurrent stock writes are serialized.
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
+            $stock = StockItem::query()
+                ->where('product_id', $product->id)
+                ->where('location_type', $locationType)
+                ->where('location_id', $locationId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($stock) {
+                $stock->update(['alert_threshold' => $data['alert_threshold']]);
+            } else {
+                $stock = StockItem::query()->create([
+                    'product_id' => $product->id,
+                    'location_type' => $locationType,
+                    'location_id' => $locationId,
+                    'quantity' => 0,
+                    'alert_threshold' => $data['alert_threshold'],
+                ]);
+            }
+
+            return $stock->refresh();
+        }, 3);
 
         return response()->json([
             'data' => [
