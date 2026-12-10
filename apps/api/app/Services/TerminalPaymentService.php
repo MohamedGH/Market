@@ -166,10 +166,12 @@ class TerminalPaymentService
 
                 $items = $lockedSession->items;
                 $productIds = collect($items)->pluck('product_id')->unique()->values();
+                $locationType = $lockedSession->market_id !== null ? 'market' : 'vendor';
+                $locationId = $lockedSession->market_id ?? $vendor->id;
                 $stocks = StockItem::query()
                     ->whereIn('product_id', $productIds)
-                    ->where('location_type', 'vendor')
-                    ->where('location_id', $vendor->id)
+                    ->where('location_type', $locationType)
+                    ->where('location_id', $locationId)
                     ->lockForUpdate()
                     ->get()
                     ->keyBy('product_id');
@@ -198,6 +200,7 @@ class TerminalPaymentService
                 }
 
                 $sale = $vendor->sales()->create([
+                    'market_id' => $lockedSession->market_id,
                     'reference' => 'MC-'.now()->format('Ymd').'-'.Str::upper(Str::random(7)),
                     'idempotency_key' => $lockedSession->idempotency_key,
                     'subtotal' => $lockedSession->subtotal,
@@ -228,6 +231,9 @@ class TerminalPaymentService
                     StockMovement::create([
                         'product_id' => $productId,
                         'vendor_id' => $vendor->id,
+                        'market_id' => $lockedSession->market_id,
+                        'location_type' => $locationType,
+                        'location_id' => $locationId,
                         'movement_type' => 'sale',
                         'quantity' => -$quantity,
                         'reason' => 'Paiement carte Stripe '.$sale->reference,
@@ -299,6 +305,7 @@ class TerminalPaymentService
             'failure_code' => $session->failure_code,
             'failure_message' => $session->failure_message,
             'sale_id' => $session->sale_id,
+            'market_id' => $session->market_id,
             'paid_at' => $session->paid_at?->toISOString(),
         ];
     }

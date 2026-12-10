@@ -59,6 +59,21 @@ class Vendor extends Model
         return $this->hasMany(StockMovement::class);
     }
 
+    public function stockInventories(): HasMany
+    {
+        return $this->hasMany(StockInventory::class);
+    }
+
+    public function suppliers(): HasMany
+    {
+        return $this->hasMany(Supplier::class);
+    }
+
+    public function stockTransfers(): HasMany
+    {
+        return $this->hasMany(StockTransfer::class);
+    }
+
     public function terminalPaymentSessions(): HasMany
     {
         return $this->hasMany(TerminalPaymentSession::class);

@@ -1,4 +1,5 @@
 export type OfflineSalePayload = {
+  market_id?: number;
   items: Array<{ product_id: number; quantity: number; unit_price: number; cost_price: number }>;
   discount_total?: number;
   payment_method: "cash" | "card" | "transfer" | "other";
@@ -15,6 +16,7 @@ export type OfflineStockPayload = {
 };
 
 export type OfflineLossPayload = {
+  market_id?: number;
   product_id: number;
   loss_type: "unsold" | "spoiled" | "damaged" | "other";
   quantity: number;

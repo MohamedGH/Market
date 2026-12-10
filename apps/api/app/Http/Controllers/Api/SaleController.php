@@ -82,13 +82,16 @@ class SaleController extends VendorController
                 ];
             }
 
+            $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
+            if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
+                throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
+            }
+            $locationType = $marketId !== null ? 'market' : 'vendor';
+            $locationId = $marketId ?? $vendor->id;
+
             $discount = (float) ($data['discount_total'] ?? 0);
             if ($discount > $subtotal) {
                 throw ValidationException::withMessages(['discount_total' => ['La remise ne peut pas dépasser le sous-total.']]);
-            }
-
-            if (! empty($data['market_id']) && ! $vendor->markets()->whereKey($data['market_id'])->exists()) {
-                throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
             }
 
             $sale = $vendor->sales()->create([
@@ -108,8 +111,8 @@ class SaleController extends VendorController
                 $product = $line['product'];
                 $stock = StockItem::query()
                     ->where('product_id', $product->id)
-                    ->where('location_type', 'vendor')
-                    ->where('location_id', $vendor->id)
+                    ->where('location_type', $locationType)
+                    ->where('location_id', $locationId)
                     ->lockForUpdate()
                     ->first();
 
@@ -133,6 +136,9 @@ class SaleController extends VendorController
                 StockMovement::create([
                     'product_id' => $product->id,
                     'vendor_id' => $vendor->id,
+                    'market_id' => $marketId,
+                    'location_type' => $locationType,
+                    'location_id' => $locationId,
                     'movement_type' => 'sale',
                     'quantity' => -$line['quantity'],
                     'reason' => 'Vente '.$sale->reference,

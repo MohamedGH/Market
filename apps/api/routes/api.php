@@ -8,6 +8,8 @@ use App\Http\Controllers\Api\MarketplaceController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\SaleController;
 use App\Http\Controllers\Api\StockController;
+use App\Http\Controllers\Api\StockInventoryController;
+use App\Http\Controllers\Api\SupplierController;
 use App\Http\Controllers\Api\StripeConnectController;
 use App\Http\Controllers\Api\StripeWebhookController;
 use App\Http\Controllers\Api\TerminalPaymentController;
@@ -64,9 +66,23 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::patch('/products/{product}', [ProductController::class, 'update']);
         Route::delete('/products/{product}', [ProductController::class, 'destroy']);
 
+        Route::get('/markets', [StockController::class, 'markets']);
         Route::get('/stock', [StockController::class, 'index']);
+        Route::get('/stock/alerts', [StockController::class, 'alerts']);
         Route::get('/stock/movements', [StockController::class, 'movements']);
         Route::post('/stock/movements', [StockController::class, 'storeMovement']);
+        Route::post('/stock/transfers', [StockController::class, 'transfer']);
+        Route::patch('/stock/{product}/threshold', [StockController::class, 'updateThreshold']);
+        Route::get('/stock/inventories', [StockInventoryController::class, 'index']);
+        Route::post('/stock/inventories', [StockInventoryController::class, 'store']);
+        Route::get('/stock/inventories/{inventory}', [StockInventoryController::class, 'show']);
+        Route::patch('/stock/inventories/{inventory}/counts', [StockInventoryController::class, 'updateCounts']);
+        Route::post('/stock/inventories/{inventory}/finalize', [StockInventoryController::class, 'finalize']);
+
+        Route::get('/suppliers', [SupplierController::class, 'index']);
+        Route::post('/suppliers', [SupplierController::class, 'store']);
+        Route::patch('/suppliers/{supplier}', [SupplierController::class, 'update']);
+        Route::delete('/suppliers/{supplier}', [SupplierController::class, 'destroy']);
 
         Route::get('/sales', [SaleController::class, 'index']);
         Route::post('/sales', [SaleController::class, 'store']);

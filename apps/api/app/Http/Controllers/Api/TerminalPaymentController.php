@@ -43,7 +43,15 @@ class TerminalPaymentController extends VendorController
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999'],
             'discount_total' => ['nullable', 'numeric', 'min:0'],
             'idempotency_key' => ['required', 'uuid'],
+            'market_id' => ['nullable', 'integer', 'exists:markets,id'],
         ]);
+
+        $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
+        if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
+            throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
+        }
+        $locationType = $marketId !== null ? 'market' : 'vendor';
+        $locationId = $marketId ?? $vendor->id;
 
         $existing = $vendor->terminalPaymentSessions()
             ->where('idempotency_key', $data['idempotency_key'])
@@ -75,8 +83,8 @@ class TerminalPaymentController extends VendorController
 
         $stockRows = StockItem::query()
             ->whereIn('product_id', $grouped->keys())
-            ->where('location_type', 'vendor')
-            ->where('location_id', $vendor->id)
+            ->where('location_type', $locationType)
+            ->where('location_id', $locationId)
             ->get()
             ->keyBy('product_id');
 
@@ -137,6 +145,7 @@ class TerminalPaymentController extends VendorController
         } else {
             $session = $vendor->terminalPaymentSessions()->create([
                 'idempotency_key' => $data['idempotency_key'],
+                'market_id' => $marketId,
                 'items' => $snapshotItems,
                 'subtotal' => $subtotal,
                 'discount_total' => $discount,
@@ -154,6 +163,7 @@ class TerminalPaymentController extends VendorController
                 'capture_method' => 'manual',
                 'description' => 'Marché Connect — '.$vendor->business_name,
                 'metadata[market_connect_vendor_id]' => (string) $vendor->id,
+                'metadata[market_connect_market_id]' => $marketId !== null ? (string) $marketId : '',
                 'metadata[market_connect_terminal_session_id]' => (string) $session->id,
             ], $vendor->stripe_account_id, 'market-terminal-payment-'.$vendor->id.'-'.$data['idempotency_key']);
 

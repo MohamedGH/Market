@@ -197,6 +197,56 @@ Les remboursements manuels depuis un écran vendeur, les frais de livraison, le 
 
 Sécurité : les clés Stripe sont uniquement côté Laravel ; ne publiez jamais sk_test_..., sk_live_... ou whsec_... dans GitHub ou dans le frontend. Testez intégralement avec les clés de test avant d'activer les paiements réels.
 
+## Gestion avancée des stocks
+
+Le module « Stocks » de l'espace vendeur gère le dépôt central du commerçant et un emplacement distinct pour chaque marché auquel il est associé.
+
+### Fonctionnalités
+
+- **Entrées, sorties et ajustements** : quantités décimales, motif de mouvement, fournisseur associé aux réceptions et blocage des sorties qui rendraient le stock négatif.
+- **Alertes de seuil** : seuil configurable par produit et par emplacement, liste des références à réapprovisionner et quantité suggérée.
+- **Inventaires physiques** : création d'un inventaire à partir du stock théorique, saisie des quantités comptées, comparaison des écarts et clôture avec régularisation historisée.
+- **Fournisseurs** : coordonnées, contact, notes, compteur de réceptions ; l'archivage conserve les liens historiques.
+- **Multi-marchés** : dépôt central vendeur, stocks distincts par marché et transferts atomiques du dépôt vers un marché, d'un marché vers un autre ou retour au dépôt.
+- **Historique** : reçus, sorties, ventes, pertes, inventaires et transferts sont horodatés et filtrables par emplacement.
+- **Cohérence des ventes** : les ventes comptoir, les pertes et les paiements Terminal associés à un marché débitent son stock propre. Les opérations du dépôt central continuent à débiter le dépôt central.
+- **Concurrence et doublons** : transactions SQL, verrouillage des lignes stock et clés d'idempotence pour empêcher les doubles écritures lors d'une nouvelle tentative.
+
+### Utilisation
+
+Dans l'espace vendeur, ouvrir « Stocks », puis choisir « Dépôt central vendeur » ou un marché associé. Les seuils sont indépendants pour chaque emplacement. Pour approvisionner un marché, enregistrer une entrée dans son stock ou transférer les quantités depuis le dépôt central.
+
+L'onglet « Inventaires » crée un brouillon avec le stock théorique à la date de démarrage. Il faut renseigner le comptage de chaque produit, enregistrer les quantités, puis clôturer l'inventaire. La clôture applique les écarts au stock et crée un mouvement de régularisation ; un inventaire clôturé ne peut plus être modifié.
+
+Les fournisseurs sont propres au compte vendeur. Une réception peut être liée à l'un d'eux ; l'archivage d'un fournisseur ne supprime pas les anciennes réceptions.
+
+### Routes API privées
+
+- GET /api/vendor/{vendor}/markets — marchés associés au vendeur.
+- GET /api/vendor/{vendor}/stock?market_id={id} — stock du dépôt central (sans paramètre) ou d'un marché associé.
+- GET /api/vendor/{vendor}/stock/alerts?market_id={id} — alertes de seuil de l'emplacement.
+- PATCH /api/vendor/{vendor}/stock/{product}/threshold — modifier le seuil d'un produit et d'un emplacement.
+- GET et POST /api/vendor/{vendor}/stock/movements — historique, entrées, sorties et ajustements.
+- POST /api/vendor/{vendor}/stock/transfers — transfert entre le dépôt et les marchés associés.
+- GET et POST /api/vendor/{vendor}/stock/inventories — lister/créer les inventaires.
+- GET /api/vendor/{vendor}/stock/inventories/{inventory} — détail et comptage.
+- PATCH /api/vendor/{vendor}/stock/inventories/{inventory}/counts — enregistrer les quantités physiques.
+- POST /api/vendor/{vendor}/stock/inventories/{inventory}/finalize — clôturer et appliquer les écarts.
+- GET et POST /api/vendor/{vendor}/suppliers, PATCH et DELETE /api/vendor/{vendor}/suppliers/{supplier} — fournisseurs.
+
+market_id doit désigner un marché associé au vendeur. Les routes stock n'exposent jamais le stock d'un autre vendeur ; les transferts et ventes valident également l'appartenance du marché.
+
+### Mise à niveau locale
+
+Après avoir récupéré les changements, exécuter ces commandes depuis le dossier racine du dépôt :
+
+~~~powershell
+docker compose exec api php artisan migrate
+docker compose exec api php artisan optimize:clear
+~~~
+
+Cette migration ajoute les tables et colonnes nécessaires sans effacer les stocks existants. Les stocks du dépôt central restent dans les emplacements vendor déjà utilisés ; les emplacements market sont alimentés par transfert ou entrée de stock.
+
 ## Principales routes API
 
 - POST /api/auth/register — créer un compte et un profil vendeur.

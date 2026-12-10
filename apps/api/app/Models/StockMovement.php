@@ -8,8 +8,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class StockMovement extends Model
 {
     protected $fillable = [
-        'product_id', 'vendor_id', 'movement_type', 'quantity',
-        'reason', 'idempotency_key', 'occurred_at',
+        'product_id', 'vendor_id', 'market_id', 'supplier_id', 'movement_type',
+        'location_type', 'location_id', 'quantity', 'reason', 'transfer_reference',
+        'idempotency_key', 'occurred_at',
     ];
 
     protected function casts(): array
@@ -25,5 +26,15 @@ class StockMovement extends Model
     public function vendor(): BelongsTo
     {
         return $this->belongsTo(Vendor::class);
+    }
+
+    public function market(): BelongsTo
+    {
+        return $this->belongsTo(Market::class);
+    }
+
+    public function supplier(): BelongsTo
+    {
+        return $this->belongsTo(Supplier::class);
     }
 }
