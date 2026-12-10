@@ -467,4 +467,27 @@ class VendorWorkspaceTest extends TestCase
         $this->assertDatabaseCount('sales', 1);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 4]);
     }
+
+    public function test_sale_rejects_quantities_below_the_stock_precision(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Pommes de précision',
+            'price' => 3,
+            'cost_price' => 1,
+            'unit' => 'kg',
+            'initial_stock' => 5,
+        ])->assertCreated()->json('data');
+
+        $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+            'items' => [['product_id' => $product['id'], 'quantity' => 0.0004]],
+            'payment_method' => 'cash',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertUnprocessable()->assertJsonValidationErrors('items.0.quantity');
+
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 5]);
+    }
+
 }
