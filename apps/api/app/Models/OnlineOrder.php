@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class OnlineOrder extends Model
 {
     protected $fillable = [
-        'vendor_id', 'sale_id', 'public_reference', 'idempotency_key',
+        'vendor_id', 'sale_id', 'public_reference', 'idempotency_key', 'payload_hash',
         'stripe_checkout_session_id', 'stripe_payment_intent_id',
         'customer_name', 'customer_email', 'subtotal', 'platform_fee',
         'total', 'currency', 'status', 'expires_at', 'paid_at',
