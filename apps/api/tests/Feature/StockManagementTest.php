@@ -377,7 +377,8 @@ class StockManagementTest extends TestCase
         $second = $this->registerVendor();
         $firstHeaders = ['Authorization' => 'Bearer '.$first['token']];
         $secondHeaders = ['Authorization' => 'Bearer '.$second['token']];
-        $firstProduct = $this->withHeaders($firstHeaders)->postJson('/api/vendor/'.$first['vendor_id'].'/products', [
+        Auth::forgetGuards();
+        $firstProduct = $this->withToken($first['token'])->postJson('/api/vendor/'.$first['vendor_id'].'/products', [
             'name' => 'Pommes du premier vendeur',
             'sku' => 'FIRST-'.Str::upper(Str::random(6)),
             'price' => 3.50,
@@ -386,7 +387,8 @@ class StockManagementTest extends TestCase
             'initial_stock' => 5,
             'alert_threshold' => 1,
         ])->assertCreated()->json('data');
-        $secondProduct = $this->withHeaders($secondHeaders)->postJson('/api/vendor/'.$second['vendor_id'].'/products', [
+        Auth::forgetGuards();
+        $secondProduct = $this->withToken($second['token'])->postJson('/api/vendor/'.$second['vendor_id'].'/products', [
             'name' => 'Pommes du second vendeur',
             'sku' => 'SECOND-'.Str::upper(Str::random(6)),
             'price' => 3.50,
@@ -397,7 +399,8 @@ class StockManagementTest extends TestCase
         ])->assertCreated()->json('data');
         $key = (string) Str::uuid();
 
-        $this->withHeaders($firstHeaders)->postJson('/api/vendor/'.$first['vendor_id'].'/stock/movements', [
+        Auth::forgetGuards();
+        $this->withToken($first['token'])->postJson('/api/vendor/'.$first['vendor_id'].'/stock/movements', [
             'product_id' => $firstProduct['id'],
             'movement_type' => 'receipt',
             'quantity' => 1,
@@ -405,7 +408,8 @@ class StockManagementTest extends TestCase
             'idempotency_key' => $key,
         ])->assertCreated();
 
-        $this->withHeaders($secondHeaders)->postJson('/api/vendor/'.$second['vendor_id'].'/stock/movements', [
+        Auth::forgetGuards();
+        $this->withToken($second['token'])->postJson('/api/vendor/'.$second['vendor_id'].'/stock/movements', [
             'product_id' => $secondProduct['id'],
             'movement_type' => 'receipt',
             'quantity' => 1,
