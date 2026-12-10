@@ -48,26 +48,46 @@ class TerminalPaymentController extends VendorController
 
         $marketId = isset($data['market_id']) ? (int) $data['market_id'] : null;
         if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
-            throw ValidationException::withMessages(['market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.']]);
-        }
-        $locationType = $marketId !== null ? 'market' : 'vendor';
-        $locationId = $marketId ?? $vendor->id;
-
-        $existing = $vendor->terminalPaymentSessions()
-            ->where('idempotency_key', $data['idempotency_key'])
-            ->first();
-
-        if ($existing && $existing->stripe_payment_intent_id) {
-            if ($existing->status === 'failed') {
-                return response()->json(['data' => $this->payments->retry($existing)]);
-            }
-
-            return response()->json(['data' => $this->payments->present($existing)]);
+            throw ValidationException::withMessages([
+                'market_id' => ['Ce marché ne fait pas partie des marchés associés au vendeur.'],
+            ]);
         }
 
         $grouped = collect($data['items'])
             ->groupBy('product_id')
-            ->map(fn ($lines) => round($lines->sum(fn ($line) => (float) $line['quantity']), 3));
+            ->map(fn ($lines) => round($lines->sum(fn ($line) => (float) $line['quantity']), 3))
+            ->sortKeys();
+        $discount = round((float) ($data['discount_total'] ?? 0), 2);
+        $canonicalItems = $grouped->map(fn (float $quantity, int|string $productId): array => [
+            'product_id' => (int) $productId,
+            'quantity' => $quantity,
+        ])->values()->all();
+        $payloadHash = hash('sha256', json_encode([
+            'market_id' => $marketId,
+            'items' => $canonicalItems,
+            'discount_total' => $discount,
+        ], JSON_THROW_ON_ERROR));
+
+        // Fast path for a previously created PaymentIntent. The payload must
+        // match before the existing authorization can be returned or retried.
+        $existing = TerminalPaymentSession::query()
+            ->where('idempotency_key', $data['idempotency_key'])
+            ->first();
+
+        if ($existing) {
+            $this->assertSamePaymentRequest($existing, $vendor, $payloadHash);
+
+            if ($existing->stripe_payment_intent_id) {
+                if ($existing->status === 'failed') {
+                    return response()->json(['data' => $this->payments->retry($existing)]);
+                }
+
+                return response()->json(['data' => $this->payments->present($existing)]);
+            }
+        }
+
+        $locationType = $marketId !== null ? 'market' : 'vendor';
+        $locationId = $marketId ?? $vendor->id;
 
         $products = $vendor->products()
             ->whereIn('id', $grouped->keys())
@@ -115,7 +135,6 @@ class TerminalPaymentController extends VendorController
         }
 
         $subtotal = round($subtotal, 2);
-        $discount = round((float) ($data['discount_total'] ?? 0), 2);
         if ($discount > $subtotal) {
             throw ValidationException::withMessages([
                 'discount_total' => ['La remise ne peut pas dépasser le sous-total.'],
@@ -129,22 +148,36 @@ class TerminalPaymentController extends VendorController
             ]);
         }
 
-        // Resume an interrupted session with its original server-side cart snapshot.
-        // Reusing the same key must never create a new charge.
-        if ($existing) {
-            $snapshotItems = $existing->items;
-            $subtotal = (float) $existing->subtotal;
-            $discount = (float) $existing->discount_total;
-            $total = (float) $existing->total;
-            $session = $existing;
-            $session->update([
-                'status' => 'creating',
-                'failure_code' => null,
-                'failure_message' => null,
-            ]);
-        } else {
+        // Lock the seller row and re-check the key inside the transaction. This
+        // prevents two simultaneous cashier requests from creating two sessions.
+        [$session, $duplicate] = DB::transaction(function () use (
+            $vendor, $data, $marketId, $snapshotItems, $subtotal, $discount, $total, $payloadHash
+        ): array {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
+            $lockedExisting = TerminalPaymentSession::query()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($lockedExisting) {
+                $this->assertSamePaymentRequest($lockedExisting, $vendor, $payloadHash);
+
+                if (! $lockedExisting->stripe_payment_intent_id) {
+                    $lockedExisting->update([
+                        'payload_hash' => $lockedExisting->payload_hash ?? $payloadHash,
+                        'status' => 'creating',
+                        'failure_code' => null,
+                        'failure_message' => null,
+                    ]);
+                }
+
+                return [$lockedExisting->fresh(), true];
+            }
+
             $session = $vendor->terminalPaymentSessions()->create([
                 'idempotency_key' => $data['idempotency_key'],
+                'payload_hash' => $payloadHash,
                 'market_id' => $marketId,
                 'items' => $snapshotItems,
                 'subtotal' => $subtotal,
@@ -153,6 +186,26 @@ class TerminalPaymentController extends VendorController
                 'currency' => 'eur',
                 'status' => 'creating',
             ]);
+
+            return [$session, false];
+        }, 3);
+
+        if ($session->stripe_payment_intent_id) {
+            if ($session->status === 'failed') {
+                return response()->json(['data' => $this->payments->retry($session)]);
+            }
+
+            return response()->json(['data' => $this->payments->present($session)]);
+        }
+
+        // Resume an interrupted session with its original server-side cart snapshot.
+        // Never replace an existing session's cart with a later browser payload.
+        if ($duplicate) {
+            $snapshotItems = $session->items;
+            $subtotal = (float) $session->subtotal;
+            $discount = (float) $session->discount_total;
+            $total = (float) $session->total;
+            $marketId = $session->market_id;
         }
 
         try {
@@ -192,7 +245,21 @@ class TerminalPaymentController extends VendorController
             throw $exception;
         }
 
-        return response()->json(['data' => $this->payments->present($session->fresh())], 201);
+        return response()->json(
+            ['data' => $this->payments->present($session->fresh())],
+            $duplicate ? 200 : 201,
+        );
+    }
+
+    private function assertSamePaymentRequest(
+        TerminalPaymentSession $session,
+        Vendor $vendor,
+        string $payloadHash,
+    ): void {
+        abort_unless((int) $session->vendor_id === (int) $vendor->id, 409, 'Cette clé de paiement appartient à une autre opération.');
+        if ($session->payload_hash !== null) {
+            abort_unless(hash_equals($session->payload_hash, $payloadHash), 409, 'Cette clé de paiement a déjà été utilisée avec un autre panier.');
+        }
     }
 
     public function show(Request $request, Vendor $vendor, TerminalPaymentSession $session): JsonResponse
