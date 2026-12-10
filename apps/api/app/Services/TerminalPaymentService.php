@@ -28,7 +28,7 @@ class TerminalPaymentService
     public function synchronize(TerminalPaymentSession $session): array
     {
         $session->refresh();
-        if ($session->status === 'paid' || $session->status === 'cancelled' || $session->status === 'refunded') {
+        if (in_array($session->status, ['paid', 'cancelled', 'refunded'], true)) {
             return $this->present($session);
         }
 
@@ -41,6 +41,9 @@ class TerminalPaymentService
             throw new RuntimeException('Le compte Stripe ou le lecteur associé à cette session est indisponible.');
         }
 
+        // Keep the observed state so a slow Stripe response cannot overwrite a
+        // newer local transition made by a webhook or another synchronization.
+        $observedStatus = $session->status;
         $accountId = $vendor->stripe_account_id;
         $intent = $this->stripe->request(
             'GET',
@@ -58,24 +61,39 @@ class TerminalPaymentService
 
         $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
         $actionStatus = is_string($action['status'] ?? null) ? $action['status'] : 'unknown';
+        $intentStatus = $intent['status'] ?? null;
 
-        $session->update([
-            'reader_action_status' => $actionStatus,
-            'failure_code' => $actionStatus === 'failed' ? ($action['failure_code'] ?? null) : null,
-            'failure_message' => $actionStatus === 'failed'
-                ? ($action['failure_message'] ?? 'Le lecteur n’a pas pu autoriser le paiement.')
-                : null,
-        ]);
-
-        if (($intent['status'] ?? null) === 'requires_capture' || ($intent['status'] ?? null) === 'succeeded') {
-            $this->captureAndCreateSale($session, $intent);
-            $session->refresh();
-        } elseif ($actionStatus === 'failed') {
-            $session->update(['status' => 'failed']);
-        } elseif (in_array($intent['status'] ?? null, ['canceled', 'cancelled'], true)) {
-            $session->update(['status' => 'cancelled']);
+        if (in_array($intentStatus, ['requires_capture', 'succeeded'], true)) {
+            $this->captureAndCreateSale($session, $intent, $actionStatus);
         } else {
-            $session->update(['status' => 'in_progress']);
+            $nextStatus = match (true) {
+                $actionStatus === 'failed' => 'failed',
+                in_array($intentStatus, ['canceled', 'cancelled'], true) => 'cancelled',
+                default => 'in_progress',
+            };
+
+            DB::transaction(function () use ($session, $observedStatus, $action, $actionStatus, $nextStatus): void {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if (
+                    in_array($locked->status, ['paid', 'cancelled', 'refunded'], true)
+                    || $locked->status !== $observedStatus
+                ) {
+                    return;
+                }
+
+                $locked->update([
+                    'reader_action_status' => $actionStatus,
+                    'failure_code' => $actionStatus === 'failed' ? ($action['failure_code'] ?? null) : null,
+                    'failure_message' => $actionStatus === 'failed'
+                        ? ($action['failure_message'] ?? 'Le lecteur n’a pas pu autoriser le paiement.')
+                        : null,
+                    'status' => $nextStatus,
+                ]);
+            }, 3);
         }
 
         return $this->present($session->fresh());
@@ -148,26 +166,36 @@ class TerminalPaymentService
             );
 
             $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
-            TerminalPaymentSession::query()
-                ->whereKey($session->id)
-                ->where('status', 'retrying')
-                ->update([
-                    'status' => 'in_progress',
-                    'reader_action_status' => $action['status'] ?? 'in_progress',
-                    'failure_code' => null,
-                    'failure_message' => null,
-                    'updated_at' => now(),
-                ]);
+            DB::transaction(function () use ($session, $action): void {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($locked->status === 'retrying') {
+                    $locked->update([
+                        'status' => 'in_progress',
+                        'reader_action_status' => $action['status'] ?? 'in_progress',
+                        'failure_code' => null,
+                        'failure_message' => null,
+                    ]);
+                }
+            }, 3);
         } catch (Throwable $exception) {
-            TerminalPaymentSession::query()
-                ->whereKey($session->id)
-                ->where('status', 'retrying')
-                ->update([
-                    'status' => 'failed',
-                    'failure_code' => 'stripe_retry_failed',
-                    'failure_message' => 'La nouvelle tentative n’a pas pu être confirmée. Vérifiez l’état du lecteur avant de relancer.',
-                    'updated_at' => now(),
-                ]);
+            DB::transaction(function () use ($session): void {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($locked->status === 'retrying') {
+                    $locked->update([
+                        'status' => 'failed',
+                        'failure_code' => 'stripe_retry_failed',
+                        'failure_message' => 'La nouvelle tentative n’a pas pu être confirmée. Vérifiez l’état du lecteur avant de relancer.',
+                    ]);
+                }
+            }, 3);
 
             throw $exception;
         }
@@ -178,7 +206,7 @@ class TerminalPaymentService
     /**
      * @param array<string, mixed> $intent
      */
-    private function captureAndCreateSale(TerminalPaymentSession $session, array $intent): void
+    private function captureAndCreateSale(TerminalPaymentSession $session, array $intent, string $actionStatus): void
     {
         $vendor = $session->vendor;
         if (! $vendor || ! $vendor->stripe_account_id) {
@@ -186,7 +214,7 @@ class TerminalPaymentService
         }
 
         try {
-            DB::transaction(function () use ($session, $vendor, $intent): void {
+            DB::transaction(function () use ($session, $vendor, $intent, $actionStatus): void {
                 $lockedSession = TerminalPaymentSession::query()
                     ->whereKey($session->id)
                     ->lockForUpdate()
@@ -204,6 +232,7 @@ class TerminalPaymentService
                     $lockedSession->update([
                         'sale_id' => $existingSale->id,
                         'status' => 'paid',
+                        'reader_action_status' => $actionStatus,
                         'paid_at' => $existingSale->sold_at,
                     ]);
                     return;
@@ -312,11 +341,20 @@ class TerminalPaymentService
                     $vendor->stripe_account_id,
                     'market-terminal-cancel-'.$session->id,
                 );
-                $session->update([
-                    'status' => 'cancelled',
-                    'failure_code' => 'stock_conflict',
-                    'failure_message' => $exception->getMessage(),
-                ]);
+                DB::transaction(function () use ($session, $exception): void {
+                    $locked = TerminalPaymentSession::query()
+                        ->whereKey($session->id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if ($locked->sale_id === null && $locked->status !== 'paid') {
+                        $locked->update([
+                            'status' => 'cancelled',
+                            'failure_code' => 'stock_conflict',
+                            'failure_message' => $exception->getMessage(),
+                        ]);
+                    }
+                }, 3);
             } elseif (($latestIntent['status'] ?? null) === 'succeeded') {
                 $this->stripe->request(
                     'POST',
@@ -325,11 +363,20 @@ class TerminalPaymentService
                     $vendor->stripe_account_id,
                     'market-terminal-refund-'.$session->id,
                 );
-                $session->update([
-                    'status' => 'refunded',
-                    'failure_code' => 'stock_conflict',
-                    'failure_message' => $exception->getMessage().' Un remboursement a été demandé à Stripe.',
-                ]);
+                DB::transaction(function () use ($session, $exception): void {
+                    $locked = TerminalPaymentSession::query()
+                        ->whereKey($session->id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if ($locked->sale_id === null && $locked->status !== 'paid') {
+                        $locked->update([
+                            'status' => 'refunded',
+                            'failure_code' => 'stock_conflict',
+                            'failure_message' => $exception->getMessage().' Un remboursement a été demandé à Stripe.',
+                        ]);
+                    }
+                }, 3);
             }
 
             return;

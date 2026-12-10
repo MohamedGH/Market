@@ -217,11 +217,26 @@ class TerminalPaymentController extends VendorController
             $subtotal = (float) $session->subtotal;
             $discount = (float) $session->discount_total;
             $total = (float) $session->total;
-            $session->update([
-                'status' => 'creating',
-                'failure_code' => null,
-                'failure_message' => null,
-            ]);
+            $session = DB::transaction(function () use ($session): TerminalPaymentSession {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                abort_unless(
+                    ! in_array($locked->status, ['paid', 'cancelled', 'refunded'], true),
+                    409,
+                    'Cette session de paiement a déjà atteint un état final.',
+                );
+
+                $locked->update([
+                    'status' => 'creating',
+                    'failure_code' => null,
+                    'failure_message' => null,
+                ]);
+
+                return $locked;
+            }, 3);
         }
 
         try {
@@ -236,7 +251,25 @@ class TerminalPaymentController extends VendorController
                 'metadata[market_connect_terminal_session_id]' => (string) $session->id,
             ], $vendor->stripe_account_id, 'market-terminal-payment-'.$vendor->id.'-'.$data['idempotency_key']);
 
-            $session->update(['stripe_payment_intent_id' => $intent['id']]);
+            $session = DB::transaction(function () use ($session, $intent): TerminalPaymentSession {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                abort_unless(
+                    $locked->stripe_payment_intent_id === null
+                    || hash_equals((string) $locked->stripe_payment_intent_id, (string) $intent['id']),
+                    409,
+                    'Cette session est déjà liée à un autre PaymentIntent Stripe.',
+                );
+
+                if ($locked->stripe_payment_intent_id === null) {
+                    $locked->update(['stripe_payment_intent_id' => $intent['id']]);
+                }
+
+                return $locked;
+            }, 3);
 
             $reader = $this->stripe->request(
                 'POST',
@@ -247,16 +280,36 @@ class TerminalPaymentController extends VendorController
             );
 
             $action = is_array($reader['action'] ?? null) ? $reader['action'] : [];
-            $session->update([
-                'status' => 'in_progress',
-                'reader_action_status' => $action['status'] ?? 'in_progress',
-            ]);
+            DB::transaction(function () use ($session, $action): void {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if (! in_array($locked->status, ['paid', 'cancelled', 'refunded'], true)) {
+                    $locked->update([
+                        'status' => 'in_progress',
+                        'reader_action_status' => $action['status'] ?? 'in_progress',
+                        'failure_code' => null,
+                        'failure_message' => null,
+                    ]);
+                }
+            }, 3);
         } catch (\Throwable $exception) {
-            $session->update([
-                'status' => 'failed',
-                'failure_code' => 'stripe_request_failed',
-                'failure_message' => 'Le paiement n’a pas pu être démarré. Vérifiez l’état du lecteur avant toute nouvelle tentative.',
-            ]);
+            DB::transaction(function () use ($session): void {
+                $locked = TerminalPaymentSession::query()
+                    ->whereKey($session->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if (! in_array($locked->status, ['paid', 'cancelled', 'refunded'], true)) {
+                    $locked->update([
+                        'status' => 'failed',
+                        'failure_code' => 'stripe_request_failed',
+                        'failure_message' => 'Le paiement n’a pas pu être démarré. Vérifiez l’état du lecteur avant toute nouvelle tentative.',
+                    ]);
+                }
+            }, 3);
 
             throw $exception;
         }

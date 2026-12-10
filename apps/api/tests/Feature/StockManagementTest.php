@@ -352,6 +352,39 @@ class StockManagementTest extends TestCase
         $this->assertDatabaseHas('stock_inventories', ['id' => $inventory['id'], 'status' => 'draft']);
     }
 
+    public function test_stock_threshold_updates_are_transactional_and_keep_locations_separate(): void
+    {
+        $account = $this->registerVendor();
+        $product = $this->createProduct($account, 5, 2);
+        $market = $this->createMarket($account, 'threshold-market-test');
+        $base = '/api/vendor/'.$account['vendor_id'].'/stock/'.$product['id'].'/threshold';
+
+        $this->withToken($account['token'])
+            ->patchJson($base, [
+                'market_id' => $market->id,
+                'alert_threshold' => 3,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.quantity', 0)
+            ->assertJsonPath('data.alert_threshold', 3)
+            ->assertJsonPath('data.market_id', $market->id);
+
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $product['id'],
+            'location_type' => 'vendor',
+            'location_id' => $account['vendor_id'],
+            'quantity' => 5,
+            'alert_threshold' => 2,
+        ]);
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $product['id'],
+            'location_type' => 'market',
+            'location_id' => $market->id,
+            'quantity' => 0,
+            'alert_threshold' => 3,
+        ]);
+    }
+
     public function test_vendor_cannot_access_an_unassociated_market_stock_location(): void
     {
         $account = $this->registerVendor();

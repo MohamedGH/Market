@@ -7,6 +7,7 @@ use App\Services\StripeApiException;
 use App\Services\StripeApiService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -99,7 +100,7 @@ class StripeConnectController extends VendorController
                 'capabilities[transfers][requested]' => 'true',
             ], null, 'market-connect-account-'.$vendor->id);
 
-            $vendor->update(['stripe_account_id' => $account['id']]);
+            $vendor = $this->persistVendorFields($vendor, ['stripe_account_id' => $account['id']]);
         }
 
         $frontendUrl = rtrim((string) config('services.stripe.frontend_url'), '/');
@@ -143,7 +144,7 @@ class StripeConnectController extends VendorController
             'address[country]' => 'FR',
         ], $vendor->stripe_account_id, 'market-terminal-location-'.$vendor->id);
 
-        $vendor->update(['stripe_terminal_location_id' => $location['id']]);
+        $vendor = $this->persistVendorFields($vendor, ['stripe_terminal_location_id' => $location['id']]);
 
         return response()->json(['location_id' => $location['id']], 201);
     }
@@ -176,7 +177,7 @@ class StripeConnectController extends VendorController
             'location' => $vendor->stripe_terminal_location_id,
         ], $vendor->stripe_account_id, 'market-terminal-reader-'.$vendor->id);
 
-        $vendor->update([
+        $vendor = $this->persistVendorFields($vendor, [
             'stripe_terminal_reader_id' => $reader['id'],
             'stripe_terminal_reader_label' => $reader['label'] ?? $data['label'],
         ]);
@@ -188,6 +189,26 @@ class StripeConnectController extends VendorController
                 'status' => $reader['status'] ?? 'unknown',
             ],
         ], 201);
+    }
+
+
+    /**
+     * Persist a Stripe snapshot while serializing concurrent updates to the vendor.
+     *
+     * @param array<string, mixed> $attributes
+     */
+    private function persistVendorFields(Vendor $vendor, array $attributes): Vendor
+    {
+        return DB::transaction(function () use ($vendor, $attributes): Vendor {
+            $locked = Vendor::query()
+                ->whereKey($vendor->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $locked->update($attributes);
+
+            return $locked;
+        }, 3);
     }
 
     private function assertChargesEnabled(Vendor $vendor): void
@@ -217,7 +238,7 @@ class StripeConnectController extends VendorController
      */
     private function persistAccountStatus(Vendor $vendor, array $account): void
     {
-        $vendor->update([
+        $this->persistVendorFields($vendor, [
             'stripe_charges_enabled' => (bool) ($account['charges_enabled'] ?? false),
             'stripe_payouts_enabled' => (bool) ($account['payouts_enabled'] ?? false),
             'stripe_details_submitted' => (bool) ($account['details_submitted'] ?? false),

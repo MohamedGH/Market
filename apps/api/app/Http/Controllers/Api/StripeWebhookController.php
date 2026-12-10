@@ -9,6 +9,7 @@ use App\Services\StripeApiService;
 use App\Services\TerminalPaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -41,11 +42,18 @@ class StripeWebhookController
             if ($type === 'account.updated' && isset($object['id'])) {
                 $vendor = Vendor::query()->where('stripe_account_id', $object['id'])->first();
                 if ($vendor) {
-                    $vendor->update([
-                        'stripe_charges_enabled' => (bool) ($object['charges_enabled'] ?? false),
-                        'stripe_payouts_enabled' => (bool) ($object['payouts_enabled'] ?? false),
-                        'stripe_details_submitted' => (bool) ($object['details_submitted'] ?? false),
-                    ]);
+                    DB::transaction(function () use ($vendor, $object): void {
+                        $locked = Vendor::query()
+                            ->whereKey($vendor->id)
+                            ->lockForUpdate()
+                            ->firstOrFail();
+
+                        $locked->update([
+                            'stripe_charges_enabled' => (bool) ($object['charges_enabled'] ?? false),
+                            'stripe_payouts_enabled' => (bool) ($object['payouts_enabled'] ?? false),
+                            'stripe_details_submitted' => (bool) ($object['details_submitted'] ?? false),
+                        ]);
+                    }, 3);
                 }
             }
 
