@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Support\Str;
 
 class ExpenseController extends VendorController
 {
@@ -29,10 +30,10 @@ class ExpenseController extends VendorController
             'label' => ['required', 'string', 'max:160'],
             'amount' => ['required', 'numeric', 'gt:0', 'max:99999999'],
             'spent_on' => ['required', 'date'],
-            'idempotency_key' => ['required', 'uuid'],
+            'idempotency_key' => ['nullable', 'uuid'],
         ]);
 
-        $idempotencyKey = $data['idempotency_key'];
+        $idempotencyKey = $data['idempotency_key'] ?? (string) Str::uuid();
         $payloadHash = hash('sha256', json_encode([
             'category' => $data['category'],
             'label' => $data['label'],
@@ -46,11 +47,21 @@ class ExpenseController extends VendorController
             $existing = Expense::query()->where('idempotency_key', $idempotencyKey)->first();
             if ($existing) {
                 abort_unless((int) $existing->vendor_id === (int) $vendor->id, 409, 'Cette clé d’idempotence appartient à une autre dépense.');
-                abort_unless(
-                    is_string($existing->payload_hash) && hash_equals($existing->payload_hash, $payloadHash),
-                    409,
-                    'Cette clé d’idempotence a déjà été utilisée pour une dépense différente.',
-                );
+                if (is_string($existing->payload_hash)) {
+                    abort_unless(
+                        hash_equals($existing->payload_hash, $payloadHash),
+                        409,
+                        'Cette clé d’idempotence a déjà été utilisée pour une dépense différente.',
+                    );
+                } else {
+                    $legacyMatches = $existing->category === $data['category']
+                        && $existing->label === $data['label']
+                        && round((float) $existing->amount, 2) === round((float) $data['amount'], 2)
+                        && (string) $existing->spent_on->toDateString() === (string) $data['spent_on'];
+
+                    abort_unless($legacyMatches, 409, 'Cette ancienne clé de dépense correspond à un contenu différent.');
+                    $existing->update(['payload_hash' => $payloadHash]);
+                }
 
                 return [$existing, true];
             }
