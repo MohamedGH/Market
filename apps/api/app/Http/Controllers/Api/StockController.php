@@ -156,6 +156,20 @@ class StockController extends VendorController
                 ->first();
 
             if ($existing) {
+                $expectedDelta = match ($data['movement_type']) {
+                    'receipt' => (float) $data['quantity'],
+                    'issue' => -(float) $data['quantity'],
+                    default => (float) $data['quantity'],
+                };
+                $sameRequest = (int) $existing->product_id === (int) $product->id
+                    && $existing->movement_type === $data['movement_type']
+                    && (float) $existing->quantity === round($expectedDelta, 3)
+                    && $existing->location_type === $locationType
+                    && (int) $existing->location_id === (int) $locationId
+                    && (int) ($existing->supplier_id ?? 0) === (int) ($supplier?->id ?? 0);
+
+                abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un mouvement différent.');
+
                 $quantity = StockItem::query()
                     ->where('product_id', $product->id)
                     ->where('location_type', $locationType)
@@ -265,6 +279,13 @@ class StockController extends VendorController
                 ->first();
 
             if ($existing) {
+                $sameRequest = (int) $existing->product_id === (int) $product->id
+                    && round((float) $existing->quantity, 3) === round((float) $data['quantity'], 3)
+                    && (int) ($existing->source_market_id ?? 0) === (int) ($sourceMarketId ?? 0)
+                    && (int) ($existing->destination_market_id ?? 0) === (int) ($destinationMarketId ?? 0);
+
+                abort_unless($sameRequest, 409, 'Cette clé d’idempotence a déjà été utilisée pour un transfert différent.');
+
                 return [$existing->load(['product:id,name,unit', 'sourceMarket:id,name', 'destinationMarket:id,name']), true];
             }
 
