@@ -9,7 +9,7 @@ class Loss extends Model
 {
     protected $fillable = [
         'vendor_id', 'product_id', 'market_id', 'loss_type',
-        'quantity', 'unit_cost', 'notes', 'occurred_at', 'idempotency_key',
+        'quantity', 'unit_cost', 'notes', 'occurred_at', 'idempotency_key', 'payload_hash',
     ];
 
     protected function casts(): array
