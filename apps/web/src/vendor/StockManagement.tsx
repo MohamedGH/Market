@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Archive, ArrowDownToLine, ArrowLeftRight, ClipboardCheck, History, Package, Plus, RefreshCw, Save, Truck, Warehouse } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowLeftRight, ClipboardCheck, Download, History, Package, Plus, RefreshCw, Save, Search, Truck, Warehouse } from "lucide-react";
 import { apiRequest } from "../lib/api";
 import "./stock-management.css";
 
@@ -62,6 +62,7 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [stockSearch, setStockSearch] = useState("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -90,6 +91,28 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
   useEffect(() => { setSelectedInventory(null); setCountValues({}); setThresholdValues({}); }, [marketId]);
 
   const lowStock = useMemo(() => stock.filter((item) => item.is_low), [stock]);
+  const visibleStock = useMemo(() => {
+    const query = stockSearch.trim().toLocaleLowerCase("fr-FR");
+    if (!query) return stock;
+    return stock.filter((item) => item.name.toLocaleLowerCase("fr-FR").includes(query) || (item.sku ?? "").toLocaleLowerCase("fr-FR").includes(query));
+  }, [stock, stockSearch]);
+
+  function exportStockCsv() {
+    const escapeCell = (value: string | number) => '"' + String(value).replace(/"/g, '""') + '"';
+    const rows = [
+      ["Produit", "Référence", "Emplacement", "Quantité", "Unité", "Seuil d'alerte", "État"],
+      ...visibleStock.map((item) => [item.name, item.sku ?? "", marketLabel(marketId), number(item.quantity), item.unit, number(item.alert_threshold), item.is_low ? "À réapprovisionner" : "Disponible"]),
+    ];
+    const csv = "\uFEFF" + rows.map((row) => row.map(escapeCell).join(";")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "market-stock-" + (marketId ?? "depot") + "-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
   function marketLabel(id: number | null): string {
     return id === null ? "Dépôt central vendeur" : markets.find((market) => market.id === id)?.name ?? "Marché";
   }
@@ -362,16 +385,17 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
         </div>
         {lowStock.length > 0 && <section className="seller-stock-alerts"><h3>Alertes de réapprovisionnement</h3><div className="seller-stock-alert-grid">{lowStock.map((item) => <article key={item.product_id}><div><strong>{item.name}</strong><small>{number(item.quantity)} {item.unit} disponibles · seuil {number(item.alert_threshold)} {item.unit}</small></div><span>Stock faible</span></article>)}</div></section>}
         <section className="seller-panel">
-          <div className="seller-panel-heading"><div><h2>Niveaux de stock · {marketLabel(marketId)}</h2><p>Le seuil est configurable indépendamment pour chaque emplacement.</p></div></div>
-          {stock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th><th>ACTION</th></tr></thead><tbody>
-            {stock.map((item) => <tr key={item.product_id}>
+          <div className="seller-panel-heading"><div><h2>Niveaux de stock · {marketLabel(marketId)}</h2><p>Le seuil est configurable indépendamment pour chaque emplacement.</p></div><button className="seller-secondary" onClick={exportStockCsv} disabled={!visibleStock.length}><Download size={14} /> Exporter CSV</button></div>
+          <div className="seller-stock-search"><Search size={16} /><input type="search" aria-label="Rechercher un produit" placeholder="Rechercher par nom ou référence…" value={stockSearch} onChange={(event) => setStockSearch(event.target.value)} /><span>{visibleStock.length} / {stock.length}</span></div>
+          {stock.length ? visibleStock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th><th>ACTION</th></tr></thead><tbody>
+            {visibleStock.map((item) => <tr key={item.product_id}>
               <td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td>
               <td className="seller-amount">{number(item.quantity)} {item.unit}</td>
               <td><input className="seller-stock-threshold" type="number" min="0" step="0.001" value={thresholdValues[item.product_id] ?? String(item.alert_threshold)} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /></td>
               <td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td>
               <td><button className="seller-stock-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy}><Save size={14} /> Enregistrer</button></td>
             </tr>)}
-          </tbody></table></div> : <div className="seller-stock-empty">Aucun produit actif dans votre catalogue.</div>}
+          </tbody></table></div> : <div className="seller-stock-empty">Aucun produit ne correspond à cette recherche.</div> : <div className="seller-stock-empty">Aucun produit actif dans votre catalogue.</div>}
         </section>
       </>}
 
