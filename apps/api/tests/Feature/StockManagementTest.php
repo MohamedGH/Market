@@ -255,6 +255,11 @@ class StockManagementTest extends TestCase
         $this->withHeaders($headers)->postJson($path)
             ->assertOk()
             ->assertJsonPath('already_posted', true);
+        $this->withHeaders($headers)
+            ->patchJson('/api/vendor/'.$account['vendor_id'].'/stock/inventories/'.$inventory['id'].'/counts', [
+                'items' => [['product_id' => $product['id'], 'counted_quantity' => 5]],
+            ])
+            ->assertStatus(409);
 
         $this->withHeaders($headers)
             ->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
