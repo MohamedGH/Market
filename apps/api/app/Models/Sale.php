@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Sale extends Model
 {
     protected $fillable = [
-        'vendor_id', 'market_id', 'reference', 'idempotency_key',
+        'vendor_id', 'market_id', 'reference', 'idempotency_key', 'payload_hash',
         'subtotal', 'discount_total', 'total', 'payment_method',
         'payment_status', 'sold_at',
     ];
