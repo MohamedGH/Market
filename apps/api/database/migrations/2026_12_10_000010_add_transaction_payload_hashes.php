@@ -8,7 +8,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        foreach (['sales', 'losses', 'expenses', 'terminal_payment_sessions'] as $tableName) {
+        foreach (['sales', 'losses', 'expenses', 'terminal_payment_sessions', 'online_orders'] as $tableName) {
             Schema::table($tableName, function (Blueprint $table): void {
                 $table->char('payload_hash', 64)->nullable();
             });
@@ -17,7 +17,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach (['terminal_payment_sessions', 'expenses', 'losses', 'sales'] as $tableName) {
+        foreach (['online_orders', 'terminal_payment_sessions', 'expenses', 'losses', 'sales'] as $tableName) {
             Schema::table($tableName, function (Blueprint $table): void {
                 $table->dropColumn('payload_hash');
             });
