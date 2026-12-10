@@ -151,7 +151,7 @@ class StockManagementTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.quantity', 7);
 
-        $this->assertDatabaseCount('stock_movements', 1);
+        $this->assertDatabaseCount('stock_movements', 2); // Initial product stock plus the single accepted receipt.
     }
 
     public function test_market_receipts_create_a_separate_stock_location_with_the_central_threshold(): void
