@@ -391,6 +391,12 @@ class VendorWorkspaceTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.id', 1);
 
+        $this->withHeaders($headers)
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions', array_merge($payload, [
+                'items' => [['product_id' => $product['id'], 'quantity' => 3]],
+            ]))
+            ->assertStatus(409);
+
         Http::assertSentCount(2);
         Http::assertSent(function ($request): bool {
             return $request->url() === 'https://api.stripe.com/v1/payment_intents'
