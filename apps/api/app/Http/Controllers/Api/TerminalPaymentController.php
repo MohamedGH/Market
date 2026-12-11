@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Models\OnlineOrder;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\StockItem;
@@ -182,6 +183,12 @@ class TerminalPaymentController extends VendorController
                 $existingSale !== null,
                 409,
                 'Cette clé d’idempotence est déjà utilisée par une vente.',
+            );
+
+            abort_if(
+                OnlineOrder::query()->where('idempotency_key', $data['idempotency_key'])->exists(),
+                409,
+                'Cette clé d’idempotence est déjà utilisée par une commande en ligne.',
             );
 
             $lockedStocks = StockItem::query()
