@@ -518,6 +518,59 @@ class ConcurrentSaleTest extends TestCase
         }
     }
 
+    public function test_simultaneous_duplicate_checkout_webhooks_send_only_one_refund_request(): void
+    {
+        $this->requirePostgresProcessSupport();
+
+        $account = $this->createSeller('parallel-checkout-refund-claim@example.test', 0);
+        $vendor = Vendor::query()->findOrFail($account['vendor_id']);
+        $order = $this->createPendingCheckoutOrder(
+            $vendor,
+            $account['product_id'],
+            'cs_market_checkout_refund_claim',
+            'pi_market_concurrent_checkout_refund',
+        );
+        $refundLogPath = tempnam(sys_get_temp_dir(), 'market-checkout-refunds-');
+        if ($refundLogPath === false) {
+            $this->fail('Impossible de créer le journal des appels Stripe simulés.');
+        }
+
+        $action = [
+            'type' => 'stripe_checkout',
+            'order_id' => $order->id,
+            'checkout_session_id' => $order->stripe_checkout_session_id,
+            'payment_intent_id' => 'pi_market_concurrent_checkout_refund',
+            'vendor_id' => $vendor->id,
+            'refund_log_path' => $refundLogPath,
+        ];
+
+        try {
+            $responses = $this->dispatchActionsConcurrently(array_fill(0, 5, $action));
+
+            $this->assertCount(5, $responses);
+            foreach ($responses as $response) {
+                $this->assertSame(200, $response['status'], $response['body']['error'] ?? 'Checkout webhook failed');
+            }
+
+            $refundRequests = file($refundLogPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+            $this->assertCount(1, $refundRequests, 'Une seule requête POST /refunds doit être émise pour cinq webhooks simultanés.');
+            $this->assertSame('market-order-refund-'.$order->id, $refundRequests[0]);
+
+            $order->refresh();
+            $this->assertSame('refunded', $order->status);
+            $this->assertNull($order->sale_id);
+            $this->assertDatabaseCount('sales', 0);
+            $this->assertDatabaseHas('stock_items', [
+                'product_id' => $account['product_id'],
+                'location_type' => 'vendor',
+                'location_id' => $vendor->id,
+                'quantity' => 0,
+            ]);
+        } finally {
+            @unlink($refundLogPath);
+        }
+    }
+
     public function test_cash_terminal_and_checkout_reject_idempotency_keys_owned_by_another_flow(): void
     {
         $account = $this->createSeller('cross-flow-three-way@example.test', 5);
@@ -825,11 +878,23 @@ class ConcurrentSaleTest extends TestCase
                         $result = ['type' => 'stripe_terminal', 'status' => 200, 'body' => $body];
                     } elseif ($action['type'] === 'stripe_checkout') {
                         config(['services.stripe.secret' => 'sk_test_market_concurrency']);
-                        Http::fake(function ($request) {
+                        $refundLogPath = $action['refund_log_path'] ?? null;
+                        Http::fake(function ($request) use ($refundLogPath) {
                             if (str_contains($request->url(), '/v1/refunds')) {
+                                if (is_string($refundLogPath) && $refundLogPath !== '') {
+                                    file_put_contents(
+                                        $refundLogPath,
+                                        (string) $request->header('Idempotency-Key')."\n",
+                                        FILE_APPEND | LOCK_EX,
+                                    );
+                                }
+
                                 return Http::response([
                                     'id' => 're_market_concurrent_checkout_refund',
                                     'status' => 'succeeded',
+                                    'payment_intent' => 'pi_market_concurrent_checkout_refund',
+                                    'amount' => 300,
+                                    'currency' => 'eur',
                                 ], 200);
                             }
 
