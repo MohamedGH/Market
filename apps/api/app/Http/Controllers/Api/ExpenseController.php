@@ -7,7 +7,6 @@ use App\Models\Vendor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class ExpenseController extends VendorController
 {
@@ -29,10 +28,10 @@ class ExpenseController extends VendorController
             'label' => ['required', 'string', 'max:160'],
             'amount' => ['required', 'numeric', 'gt:0', 'max:99999999'],
             'spent_on' => ['required', 'date'],
-            'idempotency_key' => ['nullable', 'uuid'],
+            'idempotency_key' => ['required', 'uuid'],
         ]);
 
-        $idempotencyKey = $data['idempotency_key'] ?? (string) Str::uuid();
+        $idempotencyKey = $data['idempotency_key'];
         $payloadHash = hash('sha256', json_encode([
             'category' => $data['category'],
             'label' => $data['label'],

@@ -15,6 +15,11 @@ class AuthController extends Controller
 {
     public function register(Request $request): JsonResponse
     {
+        $email = $request->input('email');
+        if (is_string($email)) {
+            $request->merge(['email' => Str::lower(trim($email))]);
+        }
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'max:190', 'unique:users,email'],
@@ -56,6 +61,11 @@ class AuthController extends Controller
 
     public function login(Request $request): JsonResponse
     {
+        $email = $request->input('email');
+        if (is_string($email)) {
+            $request->merge(['email' => Str::lower(trim($email))]);
+        }
+
         $data = $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],

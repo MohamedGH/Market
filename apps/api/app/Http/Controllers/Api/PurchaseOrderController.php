@@ -70,6 +70,7 @@ class PurchaseOrderController extends VendorController
             ->where('h.vendor_id', $vendor->id)
             ->whereIn('h.product_id', $productIds)
             ->orderByDesc('h.received_at')
+            ->orderByDesc('h.id')
             ->get(['h.product_id', 'h.unit_price', 's.name as supplier_name', 'h.received_at'])
             ->groupBy('product_id')
             ->map(fn ($rows) => $rows->first());

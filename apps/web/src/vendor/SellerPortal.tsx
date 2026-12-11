@@ -32,7 +32,7 @@ type Expense = { id: number | string; category: string; label: string; amount: n
 type SaleCartLine = { productId: number; quantity: number };
 type TerminalPayment = {
   id: number;
-  status: "creating" | "in_progress" | "failed" | "paid" | "cancelled" | "refunded";
+  status: "creating" | "in_progress" | "failed" | "paid" | "cancelled" | "refunded" | "refund_pending" | "refund_required";
   total: number;
   currency: string;
   reader_action_status: string | null;
@@ -348,7 +348,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   }, [refresh, syncQueue]);
 
   useEffect(() => {
-    if (!terminalPayment || ["paid", "failed", "cancelled", "refunded"].includes(terminalPayment.status)) return;
+    if (!terminalPayment || ["paid", "failed", "cancelled", "refunded", "refund_required"].includes(terminalPayment.status)) return;
 
     let active = true;
     let timer: number | undefined;
@@ -683,14 +683,14 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         </header>
 
         <div className="seller-content">
-          {terminalPayment && <div className={"seller-terminal-payment " + (terminalPayment.status === "paid" ? "is-paid" : terminalPayment.status === "failed" ? "is-failed" : "")} role="status">
+          {terminalPayment && <div className={"seller-terminal-payment " + (terminalPayment.status === "paid" ? "is-paid" : ["failed", "refund_required"].includes(terminalPayment.status) ? "is-failed" : "")} role="status">
             <div className="seller-terminal-payment-icon"><CreditCard size={18} /></div>
             <div className="seller-terminal-payment-copy">
-              <strong>{terminalPayment.status === "paid" ? "Paiement carte confirmé" : terminalPayment.status === "failed" ? "Paiement carte non autorisé" : terminalPayment.status === "cancelled" ? "Paiement annulé" : terminalPayment.status === "refunded" ? "Paiement remboursé" : "Présentez la carte sur le lecteur Stripe"}</strong>
-              <span>{terminalPayment.status === "paid" ? "La vente a été enregistrée et le stock a été déduit." : terminalPayment.failure_message ?? "Montant : " + currency(terminalPayment.total) + ". Le lecteur attend la carte du client."}</span>
+              <strong>{terminalPayment.status === "paid" ? "Paiement carte confirmé" : terminalPayment.status === "failed" ? "Paiement carte non autorisé" : terminalPayment.status === "cancelled" ? "Paiement annulé" : terminalPayment.status === "refunded" ? "Paiement remboursé" : terminalPayment.status === "refund_pending" ? "Remboursement en cours" : terminalPayment.status === "refund_required" ? "Remboursement à vérifier" : "Présentez la carte sur le lecteur Stripe"}</strong>
+              <span>{terminalPayment.status === "paid" ? "La vente a été enregistrée et le stock a été déduit." : terminalPayment.status === "refund_pending" ? "Le paiement a été capturé, mais le remboursement est en cours de confirmation auprès de Stripe." : terminalPayment.failure_message ?? "Montant : " + currency(terminalPayment.total) + ". Le lecteur attend la carte du client."}</span>
             </div>
             {terminalPayment.status === "failed" && <button type="button" className="seller-secondary" onClick={() => void retryTerminalPayment()} disabled={busy}>Réessayer</button>}
-            {["paid", "cancelled", "refunded"].includes(terminalPayment.status) && <button type="button" className="seller-icon-button" onClick={() => setTerminalPayment(null)} aria-label="Masquer le statut"><X size={15} /></button>}
+            {["paid", "cancelled", "refunded", "refund_required"].includes(terminalPayment.status) && <button type="button" className="seller-icon-button" onClick={() => setTerminalPayment(null)} aria-label="Masquer le statut"><X size={15} /></button>}
           </div>}
           {(offline || pendingOperations.length > 0 || syncing) && <div className={offline ? "seller-offline-banner is-offline" : "seller-offline-banner"} role="status">
             <div><strong>{offline ? "Mode hors connexion" : syncing ? "Synchronisation en cours" : "Opérations à synchroniser"}</strong><span>{pendingOperations.length} opération(s) conservée(s) sur cet appareil. Ventes, stocks, pertes et dépenses seront envoyés automatiquement dès le retour du réseau.</span></div>
