@@ -345,7 +345,15 @@ const test = base.extend<{ apiState: MockApiState }>({
 test("Produits — créer une référence et vérifier la mise à jour du catalogue", async ({ page, apiState }, testInfo) => {
   await page.getByRole("button", { name: "Produits", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Catalogue produits" })).toBeVisible();
-  await expect(page.getByText("Pommes Boskoop")).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") {
+    const cards = page.locator(".seller-product-card-list");
+    await expect(cards).toBeVisible();
+    await expect(cards.getByText("Pommes Boskoop")).toBeVisible();
+    await expect(page.locator(".seller-desktop-table").first()).toBeHidden();
+  } else {
+    await expect(page.locator(".seller-desktop-table").first()).toBeVisible();
+    await expect(page.locator(".seller-product-card-list")).toBeHidden();
+  }
   await capture(page, testInfo, "produits-catalogue.png");
 
   await page.getByRole("button", { name: "Ajouter un produit", exact: true }).click();
@@ -372,11 +380,14 @@ test("Demandes clients — consulter les commandes et leurs statuts", async ({ p
   void apiState;
   await navigateVendorSection(page, "Commandes en ligne");
   await expect(page.getByRole("heading", { name: "Commandes de la marketplace" })).toBeVisible();
-  await expect(page.getByText("Sophie Martin")).toBeVisible();
-  await expect(page.getByText("sophie@example.test")).toBeVisible();
-  await expect(page.getByText("En attente de paiement")).toBeVisible();
-  await expect(page.getByText("Thomas Bernard")).toBeVisible();
-  await expect(page.getByText("Payée")).toBeVisible();
+  const orderView = page.locator(testInfo.project.name === "mobile-chromium" ? ".seller-order-card-list" : ".seller-desktop-table");
+  await expect(orderView).toBeVisible();
+  await expect(orderView.getByText("Sophie Martin")).toBeVisible();
+  await expect(orderView.getByText("sophie@example.test")).toBeVisible();
+  await expect(orderView.getByText("En attente de paiement")).toBeVisible();
+  await expect(orderView.getByText("Thomas Bernard")).toBeVisible();
+  await expect(orderView.getByText("Payée")).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") await expect(page.locator(".seller-desktop-table")).toBeHidden();
   await capture(page, testInfo, "commandes-clients.png");
   await expectNoHorizontalOverflow(page);
 });
@@ -390,6 +401,10 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
   await overviewTab.focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Historique" })).toHaveAttribute("aria-selected", "true");
+  if (testInfo.project.name === "mobile-chromium") {
+    await expect(page.locator(".seller-stock-mobile-list")).toBeVisible();
+    await expect(page.locator(".seller-stock-manager .seller-desktop-table")).toBeHidden();
+  }
   await capture(page, testInfo, "stocks-historique.png");
 
   await page.getByRole("tab", { name: "Inventaires" }).click();
@@ -430,6 +445,9 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
 test("Ventes — composer un panier et enregistrer une vente en espèces", async ({ page, apiState }, testInfo) => {
   await page.getByRole("button", { name: "Ventes & caisse", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Historique des ventes" })).toBeVisible();
+  const saleView = page.locator(testInfo.project.name === "mobile-chromium" ? ".seller-sale-card-list" : ".seller-desktop-table");
+  await expect(saleView).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") await expect(page.locator(".seller-desktop-table")).toBeHidden();
   await capture(page, testInfo, "ventes-historique.png");
 
   await page.getByRole("button", { name: "Nouvelle vente", exact: true }).first().click();
@@ -440,7 +458,11 @@ test("Ventes — composer un panier et enregistrer une vente en espèces", async
   await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
 
   await expect.poll(() => apiState.createdSales.length).toBe(1);
-  await expect(page.getByText("V-E2E-001")).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") {
+    await expect(page.locator(".seller-sale-card-list").getByText("V-E2E-001")).toBeVisible();
+  } else {
+    await expect(page.locator(".seller-desktop-table").getByText("V-E2E-001")).toBeVisible();
+  }
   expect(apiState.createdSales[0]).toMatchObject({ payment_method: "cash" });
   expect(apiState.stock[0].quantity).toBe(22);
   await capture(page, testInfo, "ventes-apres-enregistrement.png");

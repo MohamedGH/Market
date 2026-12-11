@@ -163,3 +163,32 @@
     animation-duration:.01ms !important;transition-duration:.01ms !important;
   }
 }
+
+
+/* Mobile-first data cards: preserve the desktop tables, avoid sideways scrolling on phones. */
+.seller-mobile-cards{display:none}
+.seller-mobile-card{min-width:0;padding:14px;border:1px solid #e5ebe4;border-radius:13px;background:#fff;display:grid;gap:12px}
+.seller-mobile-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}
+.seller-mobile-card-heading>div{display:grid;gap:4px;min-width:0}
+.seller-mobile-card-heading strong{color:#26382b;font-size:13px;overflow-wrap:anywhere}
+.seller-mobile-card-heading small{color:#7b887e;font-size:10px}
+.seller-mobile-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin:0}
+.seller-mobile-card-grid>div{min-width:0;display:grid;gap:4px}
+.seller-mobile-card-grid dt{color:#829087;font-size:10px}
+.seller-mobile-card-grid dd{margin:0;color:#3b4b3e;font-size:12px;font-weight:700;overflow-wrap:anywhere}
+.seller-mobile-card-actions,.seller-mobile-card-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.seller-mobile-card-description{margin:0;color:#59675d;font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.seller-mobile-card-customer{display:grid;gap:3px}
+.seller-mobile-card-customer strong{color:#35483a;font-size:12px}
+.seller-mobile-card-customer a{color:#547c5a;font-size:11px;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:2px}
+.seller-mobile-card-tag{display:inline-flex;align-items:center;min-height:25px;padding:4px 9px;border-radius:99px;background:#f1f5f1;color:#58685b;font-size:10px;font-weight:700}
+.seller-mobile-card-note{color:#8b6527;font-size:10px;font-weight:700;overflow-wrap:anywhere}
+@media(max-width:640px){
+ .seller-desktop-table{display:none!important}
+ .seller-mobile-cards{display:grid;gap:9px}
+ .seller-mobile-card{padding:13px;border-radius:12px}
+ .seller-mobile-card-heading strong{font-size:12px}
+ .seller-mobile-card-actions{justify-content:flex-start}
+ .seller-mobile-card-actions button{min-height:36px;padding:7px 12px}
+ .seller-product-card-list,.seller-sale-card-list,.seller-order-card-list{margin-top:4px}
+}
