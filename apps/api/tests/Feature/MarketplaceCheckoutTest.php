@@ -426,6 +426,13 @@ class MarketplaceCheckoutTest extends TestCase
             'HTTP_STRIPE_SIGNATURE' => $signature,
         ], $payload)->assertOk();
 
+        // Stripe retries the same paid event. The persisted refund claim must
+        // prevent a second POST /refunds, not merely rely on Stripe idempotency.
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk();
+
         $this->assertDatabaseCount('sales', 0);
         $this->assertDatabaseHas('online_orders', [
             'id' => $order->id,
@@ -439,9 +446,128 @@ class MarketplaceCheckoutTest extends TestCase
             && str_contains($request->body(), 'payment_intent=pi_market_checkout_conflict')
             && str_contains($request->body(), 'reverse_transfer=true')
             && str_contains($request->body(), 'refund_application_fee=true')
+            && $request->header('Idempotency-Key') === 'market-order-refund-'.$order->id
         );
+        // Requests made before the webhook are the Connect account lookup and
+        // Checkout Session creation; only one additional request may refund.
+        Http::assertSentCount(3);
     }
 
+
+    public function test_checkout_refund_transport_failure_can_be_retried_with_the_same_stripe_idempotency_key(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.webhook_secret' => 'whsec_market_checkout',
+            'services.stripe.platform_fee_percent' => 10,
+        ]);
+
+        $refundAttempts = 0;
+        $refundKeys = [];
+        Http::fake(function ($request) use (&$refundAttempts, &$refundKeys) {
+            if ($request->url() === 'https://api.stripe.com/v1/accounts/acct_market_checkout_test') {
+                return Http::response([
+                    'id' => 'acct_market_checkout_test',
+                    'charges_enabled' => true,
+                    'payouts_enabled' => true,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/checkout/sessions') {
+                return Http::response([
+                    'id' => 'cs_test_refund_retry',
+                    'url' => 'https://checkout.stripe.test/refund-retry',
+                    'status' => 'open',
+                    'expires_at' => now()->addMinutes(45)->timestamp,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/refunds') {
+                $refundAttempts++;
+                $refundKeys[] = $request->header('Idempotency-Key');
+
+                if ($refundAttempts === 1) {
+                    return Http::response([
+                        'error' => ['message' => 'Temporary Stripe API failure'],
+                    ], 500);
+                }
+
+                return Http::response([
+                    'id' => 're_test_market_refund_retry',
+                    'status' => 'succeeded',
+                    'payment_intent' => 'pi_market_checkout_refund_retry',
+                    'amount' => 900,
+                    'currency' => 'eur',
+                ], 200);
+            }
+
+            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+        });
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        App\Models\StockItem::query()
+            ->where('product_id', $seller['product_id'])
+            ->update(['quantity' => 1]);
+
+        $event = [
+            'id' => 'evt_market_checkout_refund_retry',
+            'object' => 'event',
+            'type' => 'checkout.session.completed',
+            'data' => ['object' => [
+                'id' => 'cs_test_refund_retry',
+                'object' => 'checkout.session',
+                'payment_status' => 'paid',
+                'currency' => 'eur',
+                'amount_total' => 900,
+                'payment_intent' => 'pi_market_checkout_refund_retry',
+                'metadata' => [
+                    'market_order_id' => (string) $order->id,
+                    'vendor_id' => (string) $order->vendor_id,
+                ],
+            ]],
+        ];
+
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_checkout');
+        $headers = [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ];
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], $headers, $payload)
+            ->assertStatus(500);
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refund_required',
+            'stripe_payment_intent_id' => 'pi_market_checkout_refund_retry',
+        ]);
+
+        // The retry reuses Stripe's stable idempotency key. A late failed
+        // response must never reset a refund that the webhook already confirmed.
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], $headers, $payload)
+            ->assertOk();
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refunded',
+            'stripe_payment_intent_id' => 'pi_market_checkout_refund_retry',
+        ]);
+        $this->assertSame(2, $refundAttempts);
+        $this->assertSame([
+            'market-order-refund-'.$order->id,
+            'market-order-refund-'.$order->id,
+        ], $refundKeys);
+        Http::assertSentCount(4);
+    }
 
     public function test_late_checkout_and_refund_events_do_not_regress_paid_or_actionable_states(): void
     {
