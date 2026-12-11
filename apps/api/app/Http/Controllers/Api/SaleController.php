@@ -36,7 +36,8 @@ class SaleController extends VendorController
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'items.*.cost_price' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'discount_total' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
-            'payment_method' => ['required', 'in:cash,card,transfer,other'],
+            // Card payments are created only after the Stripe Terminal flow confirms capture.
+            'payment_method' => ['required', 'in:cash,transfer,other'],
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'idempotency_key' => ['required', 'uuid'],
             'sold_at' => ['nullable', 'date'],

@@ -122,7 +122,7 @@ class StockController extends VendorController
             'market_id' => ['nullable', 'integer', 'exists:markets,id'],
             'supplier_id' => ['nullable', 'integer', 'exists:suppliers,id'],
             'reason' => ['nullable', 'string', 'max:120'],
-            'idempotency_key' => ['nullable', 'uuid'],
+            'idempotency_key' => ['required', 'uuid'],
         ]);
 
         if (round(abs((float) $data['quantity']), 3) < 0.001) {
@@ -149,7 +149,7 @@ class StockController extends VendorController
         $supplier = isset($data['supplier_id'])
             ? $vendor->suppliers()->whereKey($data['supplier_id'])->where('is_active', true)->firstOrFail()
             : null;
-        $idempotencyKey = $data['idempotency_key'] ?? (string) Str::uuid();
+        $idempotencyKey = $data['idempotency_key'];
 
         [$movement, $duplicate, $stockQuantity] = DB::transaction(function () use (
             $vendor, $product, $data, $marketId, $locationType, $locationId, $supplier, $idempotencyKey

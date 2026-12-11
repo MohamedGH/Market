@@ -67,6 +67,54 @@ class StockManagementTest extends TestCase
             ->json('data');
     }
 
+    public function test_standard_sales_endpoint_rejects_card_without_a_confirmed_terminal_payment(): void
+    {
+        $account = $this->registerVendor();
+        $product = $this->createProduct($account, 5, 1);
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/sales', [
+                'items' => [['product_id' => $product['id'], 'quantity' => 1]],
+                'payment_method' => 'card',
+                'idempotency_key' => (string) Str::uuid(),
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('payment_method');
+
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $product['id'],
+            'quantity' => 5,
+            'location_type' => 'vendor',
+            'location_id' => $account['vendor_id'],
+        ]);
+    }
+
+    public function test_stock_movement_requires_an_idempotency_key(): void
+    {
+        $account = $this->registerVendor();
+        $product = $this->createProduct($account, 5, 1);
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/stock/movements', [
+                'product_id' => $product['id'],
+                'movement_type' => 'receipt',
+                'quantity' => 2,
+                'reason' => 'Réception sans clé',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('idempotency_key');
+
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $product['id'],
+            'quantity' => 5,
+            'location_type' => 'vendor',
+            'location_id' => $account['vendor_id'],
+        ]);
+        // The only movement is the initial stock created with the product.
+        $this->assertDatabaseCount('stock_movements', 1);
+    }
+
     public function test_supplier_receipts_and_stock_alerts_are_tracked(): void
     {
         $account = $this->registerVendor();
