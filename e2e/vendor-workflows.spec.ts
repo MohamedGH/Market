@@ -369,7 +369,11 @@ test("Produits — créer une référence et vérifier la mise à jour du catalo
   await page.getByLabel("Publier ce produit dans la vitrine consommateur").check();
   await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
 
-  await expect(page.getByText("Poires Conférence")).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") {
+    await expect(page.locator(".seller-product-card-list").getByText("Poires Conférence")).toBeVisible();
+  } else {
+    await expect(page.locator(".seller-desktop-table").getByText("Poires Conférence")).toBeVisible();
+  }
   expect(apiState.createdProducts).toHaveLength(1);
   expect(apiState.createdProducts[0]).toMatchObject({ name: "Poires Conférence", initial_stock: 18, is_published: true });
   await capture(page, testInfo, "produits-apres-creation.png");
@@ -437,7 +441,11 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
   expect(apiState.stock[0].quantity).toBe(29);
 
   await page.getByRole("tab", { name: "Historique" }).click();
-  await expect(page.getByText("Réception de recette navigateur")).toBeVisible();
+  if (testInfo.project.name === "mobile-chromium") {
+    await expect(page.locator(".seller-stock-mobile-list").getByText("Réception de recette navigateur")).toBeVisible();
+  } else {
+    await expect(page.locator(".seller-desktop-table").getByText("Réception de recette navigateur")).toBeVisible();
+  }
   await capture(page, testInfo, "stocks-apres-mouvement.png");
   await expectNoHorizontalOverflow(page);
 });
