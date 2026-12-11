@@ -425,6 +425,7 @@ class ConcurrentSaleTest extends TestCase
                     $apiRoot = dirname(__DIR__, 2);
                     $app = require $apiRoot.'/bootstrap/app.php';
                     $kernel = $app->make(Kernel::class);
+                    $kernel->bootstrap();
 
                     fwrite($childSocket, 'R');
                     fflush($childSocket);
@@ -550,6 +551,11 @@ class ConcurrentSaleTest extends TestCase
         }
 
         $responses = [];
+        $workerErrors = [];
+
+        // Always reap every child, even when one request fails. An early PHPUnit
+        // assertion would leave the remaining workers writing into the database
+        // while DatabaseMigrations starts cleaning up the next test.
         foreach ($workers as $worker) {
             stream_set_timeout($worker['socket'], 60);
             $line = fgets($worker['socket']);
@@ -557,14 +563,25 @@ class ConcurrentSaleTest extends TestCase
             pcntl_waitpid($worker['pid'], $status);
 
             if (! is_string($line) || $line === '') {
-                $this->fail('Un processus concurrent n’a pas retourné de réponse.');
+                $workerErrors[] = 'Un processus concurrent n’a pas retourné de réponse.';
+                continue;
             }
 
             $response = json_decode($line, true);
-            $this->assertIsArray($response);
-            $this->assertSame(0, pcntl_wexitstatus($status), $response['body']['error'] ?? 'Le processus concurrent a échoué.');
+            if (! is_array($response)) {
+                $workerErrors[] = 'Un processus concurrent a retourné une réponse JSON invalide.';
+                continue;
+            }
+
+            $exitCode = pcntl_wifexited($status) ? pcntl_wexitstatus($status) : -1;
+            if ($exitCode !== 0) {
+                $workerErrors[] = (string) ($response['body']['error'] ?? 'Un processus concurrent a échoué.');
+            }
+
             $responses[] = $response;
         }
+
+        $this->assertSame([], $workerErrors, implode("\n", $workerErrors));
 
         return $responses;
     }
