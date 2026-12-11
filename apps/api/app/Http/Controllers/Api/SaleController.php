@@ -6,6 +6,7 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\StockItem;
 use App\Models\StockMovement;
+use App\Models\TerminalPaymentSession;
 use App\Models\Vendor;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -130,6 +131,19 @@ class SaleController extends VendorController
 
                 return [$existing->load('items'), true];
             }
+
+            // Cash and Stripe Terminal keys must not collide across their
+            // separate idempotency tables. Both flows hold the seller lock, so
+            // this check is race-safe against terminal session creation.
+            $terminalSession = TerminalPaymentSession::query()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->first();
+
+            abort_if(
+                $terminalSession !== null,
+                409,
+                'Cette clé d’idempotence est déjà utilisée par une session de paiement Stripe.',
+            );
 
             if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
                 throw ValidationException::withMessages([

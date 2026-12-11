@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Product;
+use App\Models\Sale;
 use App\Models\StockItem;
 use App\Models\TerminalPaymentSession;
 use App\Models\Vendor;
@@ -169,6 +170,19 @@ class TerminalPaymentController extends VendorController
 
                 return [$existing, true];
             }
+
+            // Cash sales and terminal sessions use separate unique indexes.
+            // The seller lock serializes both creation paths, making this
+            // cross-table collision check safe from concurrent reuse.
+            $existingSale = Sale::query()
+                ->where('idempotency_key', $data['idempotency_key'])
+                ->first();
+
+            abort_if(
+                $existingSale !== null,
+                409,
+                'Cette clé d’idempotence est déjà utilisée par une vente.',
+            );
 
             $lockedStocks = StockItem::query()
                 ->whereIn('product_id', $grouped->keys())
