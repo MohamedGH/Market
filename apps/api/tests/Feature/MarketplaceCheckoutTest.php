@@ -667,4 +667,56 @@ class MarketplaceCheckoutTest extends TestCase
         $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'refunded']);
     }
 
+
+    public function test_connected_account_refund_webhook_cannot_mutate_a_platform_checkout_order(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config(['services.stripe.webhook_secret' => 'whsec_market_checkout']);
+
+        $order = OnlineOrder::query()->create([
+            'vendor_id' => $seller['vendor_id'],
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_checkout_session_id' => 'cs_test_platform_refund_account',
+            'stripe_payment_intent_id' => 'pi_test_platform_refund_account',
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'subtotal' => 9,
+            'platform_fee' => 0,
+            'total' => 9,
+            'currency' => 'eur',
+            'status' => 'refund_pending',
+            'expires_at' => now()->addMinutes(10),
+        ]);
+
+        $event = [
+            'id' => 'evt_connected_account_refund_for_checkout',
+            'object' => 'event',
+            'type' => 'refund.updated',
+            'account' => 'acct_market_checkout_test',
+            'data' => ['object' => [
+                'id' => 're_connected_account_refund',
+                'object' => 'refund',
+                'status' => 'succeeded',
+                'payment_intent' => 'pi_test_platform_refund_account',
+                'amount' => 900,
+                'currency' => 'eur',
+                'metadata' => ['market_order_id' => (string) $order->id],
+            ]],
+        ];
+
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_checkout');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk()->assertJsonPath('received', true);
+
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refund_pending',
+        ]);
+    }
 }
