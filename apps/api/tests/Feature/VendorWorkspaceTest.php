@@ -159,6 +159,7 @@ class VendorWorkspaceTest extends TestCase
             'label' => 'Droit de place',
             'amount' => 5,
             'spent_on' => now()->toDateString(),
+            'idempotency_key' => (string) Str::uuid(),
         ])->assertCreated();
 
         $this->withHeaders($headers)->getJson('/api/vendor/'.$account['vendor_id'].'/stock')
