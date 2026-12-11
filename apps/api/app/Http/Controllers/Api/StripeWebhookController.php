@@ -79,15 +79,24 @@ class StripeWebhookController
                     $object,
                     is_string($connectedAccountId) ? $connectedAccountId : null,
                 );
+
+                // Checkout charges and refunds are created on the platform
+                // account. Connected-account refund events belong to Terminal
+                // and must never mutate an OnlineOrder, even if metadata overlaps.
+                if ($connectedAccountId === null) {
+                    $this->onlineCheckout->handleCheckoutEvent($type, $object);
+                }
             }
 
-            if (in_array($type, [
-                'checkout.session.completed',
-                'checkout.session.expired',
-                'checkout.session.async_payment_succeeded',
-                'checkout.session.async_payment_failed',
-                'refund.updated',
-            ], true)) {
+            if (
+                $connectedAccountId === null
+                && in_array($type, [
+                    'checkout.session.completed',
+                    'checkout.session.expired',
+                    'checkout.session.async_payment_succeeded',
+                    'checkout.session.async_payment_failed',
+                ], true)
+            ) {
                 $this->onlineCheckout->handleCheckoutEvent($type, is_array($object) ? $object : []);
             }
         } catch (Throwable $exception) {
