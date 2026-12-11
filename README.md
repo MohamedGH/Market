@@ -44,82 +44,119 @@ Les commandes sont accessibles depuis « Commandes fournisseurs » dans l'espace
 
 ## Installation locale — Windows / PowerShell
 
-Prérequis sur Windows : Docker Desktop (moteur Linux démarré), Git, Node.js 22.12+ et Corepack. **PHP et Composer ne sont pas à installer sur Windows** : PHP 8.4, Composer 2 et les extensions nécessaires sont fournis par l'image Docker de l'API.
+### Prérequis
 
-### 1. Préparer le dépôt et les fichiers d'environnement
+Sur Windows, installe uniquement Docker Desktop avec le moteur Linux démarré, Git, Node.js 22.12 ou supérieur et Corepack. PHP et Composer ne sont pas à installer sur Windows : l'image Docker de l'API fournit PHP 8.4, Composer 2 et les extensions nécessaires.
 
-À la racine du dépôt :
+### 1. Télécharger le dépôt
+
+~~~powershell
+cd $HOME
+git clone https://github.com/MohamedGH/Market.git
+cd "$HOME\Market"
+~~~
+
+Si le dépôt existe déjà :
+
+~~~powershell
+cd "$HOME\Market"
+git pull origin main
+~~~
+
+### 2. Activer pnpm
 
 ~~~powershell
 corepack enable
 corepack prepare pnpm@10.8.1 --activate
-pnpm install
-
-if (!(Test-Path ".env")) {
-    Copy-Item ".env.example" ".env"
-}
-if (!(Test-Path "apps/api/.env")) {
-    Copy-Item "apps/api/.env.example" "apps/api/.env"
-}
+pnpm --version
 ~~~
 
-Le fichier `apps/api/.env` est configuré pour Docker Compose : Laravel contacte PostgreSQL sur `postgres:5432` et Redis sur `redis:6379`. Si tu réutilises un ancien fichier `apps/api/.env`, vérifie ces deux valeurs ; le service API force également ces noms d'hôtes dans son environnement Docker. Depuis Windows, le frontend utilise l'API publiée sur `http://127.0.0.1:8000/api`.
+La version attendue est 10.8.1. Si Corepack n'est pas disponible, installe pnpm avec npm install --global pnpm@10.8.1, puis ouvre un nouveau terminal.
 
-### 2. Construire l'image PHP 8.4 et démarrer les services de données
+### 3. Initialiser Docker et Laravel
+
+Le script automatise les étapes suivantes : installation des dépendances web, création des fichiers .env s'ils n'existent pas, validation Compose, construction de PHP 8.4, démarrage et attente de PostgreSQL/Redis/Meilisearch, installation Composer, génération de la clé Laravel si nécessaire, démarrage de l'API et migrations.
+
+Pour une première installation avec les produits de démonstration de Wazemmes :
 
 ~~~powershell
-docker compose build api
-docker compose up -d postgres redis meilisearch
-docker compose ps
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\scripts\dev-setup.ps1 -SeedDemo
 ~~~
 
-Le premier build installe PHP 8.4, Composer 2 et les extensions PHP requises, notamment `pdo_pgsql`, `pdo_sqlite`, `redis`, `curl`, `intl`, `mbstring` et `zip`.
-
-### 3. Installer Laravel dans le conteneur
+Pour une installation ou une mise à jour sans réinitialiser le catalogue de démonstration :
 
 ~~~powershell
-docker compose run --rm --no-deps api composer install --no-interaction --prefer-dist
-docker compose run --rm --no-deps api php artisan key:generate
-docker compose up -d api
-docker compose exec api php artisan migrate --seed
+.\scripts\dev-setup.ps1
 ~~~
 
-Les commandes Composer et Artisan s'exécutent dans le conteneur PHP : aucun binaire PHP ou Composer local n'est utilisé.
+L'option -SeedDemo est à utiliser uniquement lorsque tu souhaites insérer les données de démonstration. Ne la relance pas sur une base déjà utilisée : le seeder de démonstration remet les quantités initiales des produits.
 
-### 4. Démarrer le frontend React
+Le script ne supprime jamais les volumes Docker ni les données PostgreSQL existantes.
+
+### 4. Démarrer le frontend
 
 Dans un deuxième terminal PowerShell, à la racine du dépôt :
 
 ~~~powershell
+cd "$HOME\Market"
 pnpm dev
 ~~~
 
-Ouvrir http://localhost:5173, puis créer le compte vendeur depuis l'écran d'inscription. L'API est disponible sur http://127.0.0.1:8000/api et son endpoint de santé sur http://127.0.0.1:8000/up.
+Ouvre ensuite :
+- Application : http://localhost:5173
+- Boutique : http://localhost:5173/shop
+- API : http://127.0.0.1:8000/api
+- Santé de l'API : http://127.0.0.1:8000/up
+- Meilisearch : http://127.0.0.1:7700
+
+### Services et réseau local
+
+| Service | Adresse depuis Windows | Adresse entre conteneurs |
+|---|---|---|
+| API Laravel | 127.0.0.1:8000 | api:8000 |
+| PostgreSQL / PostGIS | 127.0.0.1:5432 | postgres:5432 |
+| Redis | 127.0.0.1:6379 | redis:6379 |
+| Meilisearch | 127.0.0.1:7700 | meilisearch:7700 |
+
+Les ports publiés sont limités à 127.0.0.1 : les services de développement ne sont pas exposés aux autres machines du réseau local. Les conteneurs communiquent sur un réseau Docker privé.
+
+Les paramètres PostgreSQL et la clé Meilisearch de développement sont centralisés dans le .env racine (MARKET_DB_DATABASE, MARKET_DB_USERNAME, MARKET_DB_PASSWORD, MEILI_MASTER_KEY). Compose injecte les mêmes identifiants dans PostgreSQL et Laravel, ce qui évite les écarts entre les deux fichiers .env. Ces valeurs sont prévues pour un usage local uniquement.
 
 ### Commandes Docker utiles
 
 ~~~powershell
-# Voir l'état des conteneurs
+# État et santé des services
 docker compose ps
-
-# Lire les journaux de l'API
 docker compose logs -f api
+docker compose logs -f postgres
 
-# Exécuter une commande Artisan ou Composer
+# PHP, Composer et Laravel dans le conteneur
+docker compose exec api php -v
+docker compose exec api composer -V
 docker compose exec api php artisan about
-docker compose exec api composer show
+docker compose exec api php artisan route:list
 
-# Appliquer les migrations après une mise à jour
-docker compose exec api php artisan migrate
+# Après une mise à jour du code
+docker compose build api
+docker compose up -d --wait
+docker compose exec -T api composer install --no-interaction --prefer-dist
+docker compose exec -T api php artisan migrate --force
+docker compose exec -T api php artisan optimize:clear
 
-# Arrêter les conteneurs sans supprimer les données persistantes
+# Arrêter sans supprimer les données
 docker compose down
 ~~~
 
-Les volumes Docker conservent les données PostgreSQL, Redis et Meilisearch après `docker compose down`. **Ne lance pas `docker compose down -v` sauf si tu souhaites supprimer définitivement ces données locales.**
+docker compose down conserve les volumes PostgreSQL, Redis et Meilisearch. Ne lance pas docker compose down -v sauf si tu souhaites effacer définitivement les données locales.
 
-Pour un autre hôte ou port API, modifier `VITE_API_URL` dans le fichier `.env` à la racine puis redémarrer Vite. Si tu choisis exceptionnellement d'exécuter PHP directement sur Windows, remplace alors `DB_HOST` et `REDIS_HOST` par `127.0.0.1` dans `apps/api/.env`.
+### Dépannage
 
+- Si Docker signale une erreur de connexion au moteur, démarre Docker Desktop et vérifie docker info.
+- Si un port est déjà utilisé, arrête l'application qui l'occupe ou modifie le port publié dans docker-compose.yml.
+- Après modification d'un fichier .env, recharge la configuration Laravel avec docker compose exec api php artisan optimize:clear.
+- Si les identifiants PostgreSQL changent après la création du volume, modifier les variables ne change pas automatiquement le mot de passe déjà enregistré dans la base. Il faut réaligner le compte PostgreSQL ou recréer volontairement le volume, ce qui efface les données.
+- L'image utilise php artisan serve : elle est destinée au développement local, pas à la production. Une mise en production devra utiliser PHP-FPM derrière un serveur HTTP adapté, des secrets dédiés et une configuration sécurisée.
 
 ## Paiements par carte — Stripe Connect + Terminal
 
