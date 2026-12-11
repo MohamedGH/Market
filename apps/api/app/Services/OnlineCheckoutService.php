@@ -324,22 +324,67 @@ class OnlineCheckoutService
         if ($type === 'refund.updated') {
             $orderId = data_get($object, 'metadata.market_order_id');
             $refundStatus = $object['status'] ?? '';
-            if ($orderId && in_array($refundStatus, ['succeeded', 'failed', 'pending'], true)) {
-                $query = OnlineOrder::query()
-                    ->whereKey($orderId)
-                    ->whereIn('status', ['refund_pending', 'refund_required']);
 
-                // Stripe can deliver events out of order. Never let a late
-                // "pending" event move a failed refund backwards from the
-                // actionable refund_required state, and never regress refunded.
-                if ($refundStatus === 'succeeded') {
-                    $query->update(['status' => 'refunded']);
-                } elseif ($refundStatus === 'failed') {
-                    $query->where('status', 'refund_pending')->update(['status' => 'refund_required']);
-                } else {
-                    $query->where('status', 'refund_pending')->update(['status' => 'refund_pending']);
-                }
+            if (! is_numeric($orderId) || ! in_array($refundStatus, ['succeeded', 'failed', 'pending'], true)) {
+                return;
             }
+
+            $order = OnlineOrder::query()->find((int) $orderId);
+            if (! $order) {
+                return;
+            }
+
+            $paymentIntent = $object['payment_intent'] ?? null;
+
+            DB::transaction(function () use ($order, $paymentIntent, $refundStatus, $object): void {
+                Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
+
+                $lockedOrder = OnlineOrder::query()
+                    ->lockForUpdate()
+                    ->findOrFail($order->id);
+
+                if (! in_array($lockedOrder->status, ['refund_pending', 'refund_required'], true)) {
+                    return;
+                }
+
+                if (is_string($paymentIntent) && $paymentIntent !== '') {
+                    if (
+                        filled($lockedOrder->stripe_payment_intent_id)
+                        && ! hash_equals((string) $lockedOrder->stripe_payment_intent_id, $paymentIntent)
+                    ) {
+                        return;
+                    }
+
+                    if (! filled($lockedOrder->stripe_payment_intent_id)) {
+                        $lockedOrder->stripe_payment_intent_id = $paymentIntent;
+                    }
+                }
+
+                // A refund.updated event can race the synchronous POST /refunds
+                // response. Only succeeded confirms a full refund. A partial or
+                // currency-mismatched refund remains actionable for reconciliation.
+                if ($refundStatus === 'succeeded') {
+                    $expectedAmount = (int) round((float) $lockedOrder->total * 100);
+                    $amountMatches = ! array_key_exists('amount', $object)
+                        || (int) $object['amount'] === $expectedAmount;
+                    $currencyMatches = ! isset($object['currency'])
+                        || strtolower((string) $object['currency']) === strtolower((string) $lockedOrder->currency);
+
+                    $lockedOrder->update([
+                        'status' => $amountMatches && $currencyMatches ? 'refunded' : 'refund_required',
+                        'stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id,
+                    ]);
+                } elseif ($refundStatus === 'failed' && $lockedOrder->status === 'refund_pending') {
+                    $lockedOrder->update([
+                        'status' => 'refund_required',
+                        'stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id,
+                    ]);
+                } elseif (is_string($paymentIntent) && $paymentIntent !== '') {
+                    $lockedOrder->save();
+                }
+                // A late "pending" event intentionally never changes the state:
+                // in particular it cannot undo refund_required or refunded.
+            }, 3);
 
             return;
         }
@@ -393,32 +438,61 @@ class OnlineCheckoutService
         $metadataVendorId = (int) data_get($object, 'metadata.vendor_id', 0);
 
         if (! is_string($paymentIntent) || $paymentIntent === '') {
-            OnlineOrder::query()
-                ->whereKey($order->id)
-                ->whereNotIn('status', ['paid', 'refunded'])
-                ->update(['status' => 'refund_required']);
-            throw new RuntimeException('Le paiement Stripe ne contient aucun PaymentIntent.');
+            DB::transaction(function () use ($order): void {
+                Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
+                OnlineOrder::query()
+                    ->whereKey($order->id)
+                    ->whereNotIn('status', ['paid', 'refunded', 'refund_pending'])
+                    ->update(['status' => 'refund_required']);
+            }, 3);
+
+            throw new RuntimeException('Le paiement Stripe ne contient aucun PaymentIntent. Le remboursement ne peut pas être soumis automatiquement.');
         }
 
         if ($receivedAmount !== $expectedAmount || $currency !== 'eur' || $metadataVendorId !== (int) $order->vendor_id) {
-            $this->refundUnexpectedPayment($order, $paymentIntent);
+            if ($this->claimRefundForOrder($order, $paymentIntent)) {
+                $this->submitClaimedRefund($order, $paymentIntent);
+            }
+
             return;
         }
 
-        $inventoryConflict = DB::transaction(function () use ($order, $paymentIntent): bool {
+        $refundClaimed = DB::transaction(function () use ($order, $paymentIntent): bool {
             // Keep the same lock order as cash sales and stock operations:
-            // seller first, then order, then stock. Otherwise a cash till can
-            // hold the seller while this webhook holds stock and waits on the
-            // sales.vendor_id foreign-key check.
+            // seller first, then order, then stock.
             Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
 
             $lockedOrder = OnlineOrder::query()->with('items')->lockForUpdate()->findOrFail($order->id);
-            if ($lockedOrder->status === 'paid' || in_array($lockedOrder->status, ['refunded', 'refund_pending'], true)) {
+
+            if (in_array($lockedOrder->status, ['paid', 'refunded', 'refund_pending'], true)) {
+                return false;
+            }
+
+            $this->assertPaymentIntentMatchesOrder($lockedOrder, $paymentIntent);
+
+            // A previous attempt may have failed at Stripe or timed out. A
+            // repeated paid Checkout event can reclaim that actionable state,
+            // but only one worker can move it to refund_pending.
+            if ($lockedOrder->status === 'refund_required') {
+                $lockedOrder->update([
+                    'stripe_payment_intent_id' => $paymentIntent,
+                    'status' => 'refund_pending',
+                ]);
+
+                return true;
+            }
+
+            if (! in_array($lockedOrder->status, ['pending', 'failed', 'expired'], true)) {
                 return false;
             }
 
             $productIds = $lockedOrder->items->pluck('product_id')->filter()->map(fn ($id): int => (int) $id)->all();
             if (count($productIds) !== $lockedOrder->items->count()) {
+                $lockedOrder->update([
+                    'stripe_payment_intent_id' => $paymentIntent,
+                    'status' => 'refund_pending',
+                ]);
+
                 return true;
             }
 
@@ -432,17 +506,29 @@ class OnlineCheckoutService
                 ->keyBy('product_id');
 
             // A legacy or cross-flow collision must never turn a cash or
-            // Terminal sale into the sale record for this online payment. Refund
-            // the Checkout payment rather than hitting the sales unique index.
-            if (Sale::query()->where('idempotency_key', $lockedOrder->idempotency_key)->exists()) {
-                return true;
-            }
+            // Terminal sale into the sale record for this online payment.
+            $inventoryConflict = Sale::query()
+                ->where('idempotency_key', $lockedOrder->idempotency_key)
+                ->exists();
 
             foreach ($lockedOrder->items as $item) {
                 $stock = $stockRows->get((int) $item->product_id);
                 if (! $stock || (float) $stock->quantity < (float) $item->quantity) {
-                    return true;
+                    $inventoryConflict = true;
+                    break;
                 }
+            }
+
+            if ($inventoryConflict) {
+                // Claim the refund before leaving the row lock. Duplicate or
+                // concurrent Checkout webhooks now observe refund_pending and
+                // cannot issue another Stripe request.
+                $lockedOrder->update([
+                    'stripe_payment_intent_id' => $paymentIntent,
+                    'status' => 'refund_pending',
+                ]);
+
+                return true;
             }
 
             $sale = Sale::query()->create([
@@ -493,8 +579,8 @@ class OnlineCheckoutService
             return false;
         }, 3);
 
-        if ($inventoryConflict) {
-            $this->refundUnexpectedPayment($order, $paymentIntent);
+        if ($refundClaimed) {
+            $this->submitClaimedRefund($order, $paymentIntent);
         }
     }
 
@@ -587,13 +673,49 @@ class OnlineCheckoutService
         }
     }
 
-    private function refundUnexpectedPayment(OnlineOrder $order, string $paymentIntent): void
+    private function claimRefundForOrder(OnlineOrder $order, string $paymentIntent): bool
     {
-        OnlineOrder::query()
-            ->whereKey($order->id)
-            ->whereNotIn('status', ['paid', 'refunded'])
-            ->update(['status' => 'refund_required']);
+        return DB::transaction(function () use ($order, $paymentIntent): bool {
+            Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
 
+            $lockedOrder = OnlineOrder::query()
+                ->lockForUpdate()
+                ->findOrFail($order->id);
+
+            if (in_array($lockedOrder->status, ['paid', 'refunded', 'refund_pending'], true)) {
+                return false;
+            }
+
+            if (! in_array($lockedOrder->status, ['pending', 'failed', 'expired', 'refund_required'], true)) {
+                return false;
+            }
+
+            $this->assertPaymentIntentMatchesOrder($lockedOrder, $paymentIntent);
+
+            // Persist the PaymentIntent and claim the refund atomically before
+            // making the external request. Only the worker that changes the
+            // state can submit the refund.
+            $lockedOrder->update([
+                'stripe_payment_intent_id' => $paymentIntent,
+                'status' => 'refund_pending',
+            ]);
+
+            return true;
+        }, 3);
+    }
+
+    private function assertPaymentIntentMatchesOrder(OnlineOrder $order, string $paymentIntent): void
+    {
+        if (
+            filled($order->stripe_payment_intent_id)
+            && ! hash_equals((string) $order->stripe_payment_intent_id, $paymentIntent)
+        ) {
+            throw new RuntimeException('Le PaymentIntent Stripe ne correspond pas à cette commande. Aucun remboursement ne sera soumis.');
+        }
+    }
+
+    private function submitClaimedRefund(OnlineOrder $order, string $paymentIntent): void
+    {
         try {
             $refund = $this->stripe->request('POST', '/v1/refunds', [
                 'payment_intent' => $paymentIntent,
@@ -601,19 +723,46 @@ class OnlineCheckoutService
                 'refund_application_fee' => 'true',
                 'metadata[market_order_id]' => (string) $order->id,
                 'metadata[public_reference]' => $order->public_reference,
+                'metadata[vendor_id]' => (string) $order->vendor_id,
             ], null, 'market-order-refund-'.$order->id);
         } catch (Throwable $exception) {
-            throw new RuntimeException('Le stock ne permet pas de confirmer cette commande et le remboursement doit être repris.', previous: $exception);
+            // A timeout can happen after Stripe accepted the request. Keep the
+            // stable Stripe idempotency key so the next delivery safely resumes
+            // the same refund rather than creating a second one.
+            $this->updateClaimedRefundOutcome($order, $paymentIntent, 'failed');
+
+            throw new RuntimeException('Le paiement est confirmé, mais Stripe n’a pas confirmé le remboursement. Le webhook doit être réessayé.', previous: $exception);
         }
 
-        $refundStatus = $refund['status'] ?? 'pending';
-        OnlineOrder::query()
-            ->whereKey($order->id)
-            ->whereIn('status', ['refund_required', 'refund_pending'])
-            ->update([
-                'stripe_payment_intent_id' => $paymentIntent,
-                'status' => $refundStatus === 'succeeded' ? 'refunded' : ($refundStatus === 'failed' ? 'refund_required' : 'refund_pending'),
-            ]);
+        $this->updateClaimedRefundOutcome($order, $paymentIntent, (string) ($refund['status'] ?? 'pending'));
+    }
+
+    private function updateClaimedRefundOutcome(OnlineOrder $order, string $paymentIntent, string $refundStatus): void
+    {
+        DB::transaction(function () use ($order, $paymentIntent, $refundStatus): void {
+            Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
+
+            $lockedOrder = OnlineOrder::query()
+                ->lockForUpdate()
+                ->findOrFail($order->id);
+
+            // A refund.updated webhook may have won the race with this response.
+            // Never overwrite its confirmed or actionable state.
+            if (
+                $lockedOrder->status !== 'refund_pending'
+                || ! hash_equals((string) $lockedOrder->stripe_payment_intent_id, $paymentIntent)
+            ) {
+                return;
+            }
+
+            $nextStatus = match ($refundStatus) {
+                'succeeded' => 'refunded',
+                'failed' => 'refund_required',
+                default => 'refund_pending',
+            };
+
+            $lockedOrder->update(['status' => $nextStatus]);
+        }, 3);
     }
 
     /**
