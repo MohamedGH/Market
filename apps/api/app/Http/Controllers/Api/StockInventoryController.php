@@ -149,6 +149,11 @@ class StockInventoryController extends VendorController
         $this->authorizeInventory($request, $vendor, $inventory);
 
         $result = DB::transaction(function () use ($vendor, $inventory): array {
+            // Use the same seller-first lock order as sales and stock movements.
+            // Finalizing an inventory writes a movement with a vendor foreign key;
+            // locking stock first could deadlock against a sale holding the vendor.
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
             $lockedInventory = StockInventory::query()
                 ->whereKey($inventory->id)
                 ->lockForUpdate()
