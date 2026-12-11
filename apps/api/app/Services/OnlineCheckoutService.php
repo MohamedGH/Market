@@ -7,6 +7,7 @@ use App\Models\OnlineOrderItem;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\StockItem;
+use App\Models\TerminalPaymentSession;
 use App\Models\StockMovement;
 use App\Models\Vendor;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +75,13 @@ class OnlineCheckoutService
 
                 return $existing->load(['items', 'vendor']);
             }
+
+            abort_if(
+                Sale::query()->where('idempotency_key', $data['idempotency_key'])->exists()
+                || TerminalPaymentSession::query()->where('idempotency_key', $data['idempotency_key'])->exists(),
+                409,
+                'Cette clé d’idempotence est déjà utilisée par une vente ou une session de paiement.',
+            );
 
             $productIds = $productLines->keys()->map(fn ($id): int => (int) $id)->all();
             $products = $lockedVendor->products()
@@ -422,6 +430,13 @@ class OnlineCheckoutService
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('product_id');
+
+            // A legacy or cross-flow collision must never turn a cash or
+            // Terminal sale into the sale record for this online payment. Refund
+            // the Checkout payment rather than hitting the sales unique index.
+            if (Sale::query()->where('idempotency_key', $lockedOrder->idempotency_key)->exists()) {
+                return true;
+            }
 
             foreach ($lockedOrder->items as $item) {
                 $stock = $stockRows->get((int) $item->product_id);
