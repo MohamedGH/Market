@@ -516,9 +516,19 @@ class MarketplaceCheckoutTest extends TestCase
         ])->assertCreated();
 
         $order = OnlineOrder::query()->firstOrFail();
-        App\Models\StockItem::query()
+        \App\Models\StockItem::query()
             ->where('product_id', $seller['product_id'])
             ->update(['quantity' => 1]);
+
+        // Simulate a worker crash after it claimed refund_pending and Stripe
+        // accepted the refund, but before the synchronous result was stored.
+        \Illuminate\Support\Facades\DB::table('online_orders')
+            ->where('id', $order->id)
+            ->update([
+                'status' => 'refund_pending',
+                'stripe_payment_intent_id' => 'pi_market_existing_refund',
+                'updated_at' => now()->subMinutes(5),
+            ]);
 
         $event = [
             'id' => 'evt_market_checkout_existing_refund',
