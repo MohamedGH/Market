@@ -82,3 +82,25 @@
 .seller-stock-manager button:focus-visible,.seller-stock-manager input:focus-visible,.seller-stock-manager select:focus-visible,.seller-stock-manager textarea:focus-visible{outline:3px solid rgba(72,137,82,.28);outline-offset:2px}
 @media(max-width:620px){.seller-stock-tabs{margin-inline:-2px;gap:3px}.seller-stock-tabs button{min-height:40px;padding-inline:11px;font-size:10px}.seller-stock-threshold-field input{width:76px}}
 @media(prefers-reduced-motion:reduce){.seller-stock-manager *,.seller-stock-manager *::before,.seller-stock-manager *::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+
+/* Responsive stock cards mirror the desktop tables without horizontal scrolling. */
+.seller-stock-mobile-list{display:none}
+.seller-stock-mobile-card{gap:11px}
+.seller-stock-mobile-save{justify-content:center;min-height:38px;width:100%}
+.seller-stock-mobile-count-label{display:grid;gap:6px;color:#77857a;font-size:10px;font-weight:700}
+.seller-stock-mobile-count-label input{width:100%;min-height:40px;box-sizing:border-box}
+@media(max-width:640px){
+ .seller-stock-manager .seller-desktop-table{display:none!important}
+ .seller-stock-manager .seller-stock-mobile-list{display:grid;gap:9px}
+ .seller-stock-manager .seller-stock-mobile-card{padding:13px;border-radius:12px}
+ .seller-stock-manager .seller-stock-mobile-card .seller-mobile-card-heading{align-items:flex-start}
+ .seller-stock-manager .seller-stock-mobile-card .seller-stock-threshold-field input{width:88px;min-height:38px}
+ .seller-stock-manager .seller-stock-actions{gap:7px}
+ .seller-stock-manager .seller-stock-actions button{min-height:40px;justify-content:center}
+}
+
+@media(max-width:640px){
+ .seller-stock-manager .seller-panel-heading{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+ .seller-stock-manager .seller-panel-heading>button{width:100%;min-height:40px;justify-content:center}
+}

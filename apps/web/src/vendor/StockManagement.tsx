@@ -397,30 +397,57 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
         <section className="seller-panel">
           <div className="seller-panel-heading"><div><h2>Niveaux de stock · {marketLabel(marketId)}</h2><p>Le seuil est configurable indépendamment pour chaque emplacement.</p></div><button className="seller-secondary" onClick={exportStockCsv} disabled={!visibleStock.length}><Download size={14} /> Exporter CSV</button></div>
           <div className="seller-stock-search"><Search size={16} /><input type="search" aria-label="Rechercher un produit" placeholder="Rechercher par nom ou référence…" value={stockSearch} onChange={(event) => setStockSearch(event.target.value)} /><span>{visibleStock.length} / {stock.length}</span></div>
-          {stock.length ? visibleStock.length ? <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th><th>ACTION</th></tr></thead><tbody>
-            {visibleStock.map((item) => <tr key={item.product_id}>
-              <td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td>
-              <td className="seller-amount">{number(item.quantity)} {item.unit}</td>
-              <td><label className="seller-stock-threshold-field"><input aria-label={"Seuil d'alerte pour " + item.name} className="seller-stock-threshold" type="number" min="0" step="0.001" value={thresholdValues[item.product_id] ?? String(item.alert_threshold)} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /><span>{item.unit}</span></label></td>
-              <td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td>
-              <td><button className="seller-stock-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy || (thresholdValues[item.product_id] ?? String(item.alert_threshold)) === String(item.alert_threshold)}><Save size={14} /> Enregistrer</button></td>
-            </tr>)}
-          </tbody></table></div> : <div className="seller-stock-empty">Aucun produit ne correspond à cette recherche.</div> : <div className="seller-stock-empty">Aucun produit actif dans votre catalogue.</div>}
+          {stock.length ? visibleStock.length ? <>
+            <div className="seller-table-wrap seller-desktop-table"><table><thead><tr><th>PRODUIT</th><th>DISPONIBLE</th><th>SEUIL D'ALERTE</th><th>ÉTAT</th><th>ACTION</th></tr></thead><tbody>
+              {visibleStock.map((item) => <tr key={item.product_id}>
+                <td><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></td>
+                <td className="seller-amount">{number(item.quantity)} {item.unit}</td>
+                <td><label className="seller-stock-threshold-field"><input aria-label={"Seuil d'alerte pour " + item.name} className="seller-stock-threshold" type="number" min="0" step="0.001" value={thresholdValues[item.product_id] ?? String(item.alert_threshold)} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /><span>{item.unit}</span></label></td>
+                <td><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></td>
+                <td><button className="seller-stock-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy || (thresholdValues[item.product_id] ?? String(item.alert_threshold)) === String(item.alert_threshold)}><Save size={14} /> Enregistrer</button></td>
+              </tr>)}
+            </tbody></table></div>
+            <div className="seller-mobile-cards seller-stock-mobile-list">{visibleStock.map((item) => {
+              const threshold = thresholdValues[item.product_id] ?? String(item.alert_threshold);
+              const changed = threshold !== String(item.alert_threshold);
+              return <article className="seller-mobile-card seller-stock-mobile-card" key={item.product_id}>
+                <div className="seller-mobile-card-heading"><div><strong>{item.name}</strong><small>{item.sku || "Sans référence"}</small></div><span className={item.is_low ? "seller-stock-badge low" : "seller-stock-badge"}>{item.is_low ? "À réapprovisionner" : "Disponible"}</span></div>
+                <dl className="seller-mobile-card-grid">
+                  <div><dt>Quantité disponible</dt><dd className="seller-amount">{number(item.quantity)} {item.unit}</dd></div>
+                  <div><dt>Seuil d'alerte</dt><dd><label className="seller-stock-threshold-field"><input aria-label={"Seuil d'alerte pour " + item.name + " (mobile)"} className="seller-stock-threshold" type="number" min="0" step="0.001" value={threshold} onChange={(event) => setThresholdValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /><span>{item.unit}</span></label></dd></div>
+                </dl>
+                <button className="seller-stock-save seller-stock-mobile-save" onClick={() => void saveThreshold(item.product_id)} disabled={busy || !changed}><Save size={14} /> {busy ? "Enregistrement…" : changed ? "Enregistrer le seuil" : "Seuil enregistré"}</button>
+              </article>;
+            })}</div>
+          </> : <div className="seller-stock-empty">Aucun produit ne correspond à cette recherche.</div> : <div className="seller-stock-empty">Aucun produit actif dans votre catalogue.</div>}
         </section>
       </>}
 
       {!loading && tab === "movements" && <section className="seller-panel">
         <div className="seller-panel-heading"><div><h2>Historique des mouvements</h2><p>Entrées, sorties, ventes, pertes, inventaires et transferts pour {marketLabel(marketId)}.</p></div><button className="seller-secondary" onClick={() => setMovementOpen(true)}><Plus size={14} /> Nouveau mouvement</button></div>
-        {movements.length ? <div className="seller-table-wrap"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>TYPE</th><th>QUANTITÉ</th><th>FOURNISSEUR</th><th>MOTIF / RÉFÉRENCE</th></tr></thead><tbody>
-          {movements.map((movement) => <tr key={movement.id}>
-            <td>{dateTime(movement.occurred_at)}</td>
-            <td><strong>{movement.product?.name ?? "Produit"}</strong></td>
-            <td>{({ receipt: "Entrée", issue: "Sortie", adjustment: "Ajustement", sale: "Vente", loss: "Perte", inventory: "Inventaire", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant" } as Record<string, string>)[movement.movement_type] ?? movement.movement_type}</td>
-            <td className={Number(movement.quantity) < 0 ? "seller-negative" : "seller-amount"}>{Number(movement.quantity) > 0 ? "+" : ""}{number(movement.quantity)} {movement.product?.unit ?? ""}</td>
-            <td>{movement.supplier?.name ?? "—"}</td>
-            <td>{movement.reason ?? movement.transfer_reference ?? "—"}</td>
-          </tr>)}
-        </tbody></table></div> : <div className="seller-stock-empty">Aucun mouvement enregistré pour cet emplacement.</div>}
+        {movements.length ? <>
+          <div className="seller-table-wrap seller-desktop-table"><table><thead><tr><th>DATE</th><th>PRODUIT</th><th>TYPE</th><th>QUANTITÉ</th><th>FOURNISSEUR</th><th>MOTIF / RÉFÉRENCE</th></tr></thead><tbody>
+            {movements.map((movement) => <tr key={movement.id}>
+              <td>{dateTime(movement.occurred_at)}</td>
+              <td><strong>{movement.product?.name ?? "Produit"}</strong></td>
+              <td>{({ receipt: "Entrée", issue: "Sortie", adjustment: "Ajustement", sale: "Vente", loss: "Perte", inventory: "Inventaire", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant" } as Record<string, string>)[movement.movement_type] ?? movement.movement_type}</td>
+              <td className={Number(movement.quantity) < 0 ? "seller-negative" : "seller-amount"}>{Number(movement.quantity) > 0 ? "+" : ""}{number(movement.quantity)} {movement.product?.unit ?? ""}</td>
+              <td>{movement.supplier?.name ?? "—"}</td>
+              <td>{movement.reason ?? movement.transfer_reference ?? "—"}</td>
+            </tr>)}
+          </tbody></table></div>
+          <div className="seller-mobile-cards seller-stock-mobile-list">{movements.map((movement) => {
+            const type = ({ receipt: "Entrée", issue: "Sortie", adjustment: "Ajustement", sale: "Vente", loss: "Perte", inventory: "Inventaire", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant" } as Record<string, string>)[movement.movement_type] ?? movement.movement_type;
+            return <article className="seller-mobile-card seller-stock-mobile-card" key={movement.id}>
+              <div className="seller-mobile-card-heading"><div><strong>{movement.product?.name ?? "Produit"}</strong><small>{dateTime(movement.occurred_at)}</small></div><span className="seller-mobile-card-tag">{type}</span></div>
+              <dl className="seller-mobile-card-grid">
+                <div><dt>Quantité</dt><dd className={Number(movement.quantity) < 0 ? "seller-negative" : "seller-amount"}>{Number(movement.quantity) > 0 ? "+" : ""}{number(movement.quantity)} {movement.product?.unit ?? ""}</dd></div>
+                <div><dt>Fournisseur</dt><dd>{movement.supplier?.name ?? "—"}</dd></div>
+              </dl>
+              <p className="seller-mobile-card-description">{movement.reason ?? movement.transfer_reference ?? "Aucun motif renseigné"}</p>
+            </article>;
+          })}</div>
+        </> : <div className="seller-stock-empty">Aucun mouvement enregistré pour cet emplacement.</div>}
       </section>}
 
       {!loading && tab === "inventories" && <div className="seller-stock-inventory-layout">
@@ -431,14 +458,24 @@ export default function StockManagement({ token, vendorId, marketId, onMarketCha
         <section className="seller-panel">
           <div className="seller-panel-heading"><div><h2>{selectedInventory?.reference ?? "Détail de l'inventaire"}</h2><p>{selectedInventory ? selectedInventory.status === "posted" ? "Inventaire clôturé · écarts conservés dans l'historique." : "Saisissez les quantités réellement comptées." : "Sélectionnez un inventaire ou créez-en un."}</p></div></div>
           {selectedInventory?.items?.length ? <>
-            <div className="seller-table-wrap"><table><thead><tr><th>PRODUIT</th><th>THÉORIQUE AU DÉPART</th><th>COMPTÉ PHYSIQUEMENT</th><th>ÉCART</th></tr></thead><tbody>
+            <div className="seller-table-wrap seller-desktop-table"><table><thead><tr><th>PRODUIT</th><th>THÉORIQUE AU DÉPART</th><th>COMPTÉ PHYSIQUEMENT</th><th>ÉCART</th></tr></thead><tbody>
               {selectedInventory.items.map((item) => <tr key={item.product_id}>
                 <td><strong>{item.product.name}</strong><small>{item.product.sku ?? item.product.unit}</small></td>
                 <td>{number(item.expected_quantity)} {item.product.unit}</td>
-                <td>{selectedInventory.status === "draft" ? <input className="seller-stock-count" type="number" min="0" step="0.001" placeholder="Saisir le comptage" value={countValues[item.product_id] ?? ""} onChange={(event) => setCountValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /> : number(item.counted_quantity ?? 0) + " " + item.product.unit}</td>
+                <td>{selectedInventory.status === "draft" ? <input aria-label={"Quantité comptée pour " + item.product.name} className="seller-stock-count" type="number" min="0" step="0.001" placeholder="Saisir le comptage" value={countValues[item.product_id] ?? ""} onChange={(event) => setCountValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /> : number(item.counted_quantity ?? 0) + " " + item.product.unit}</td>
                 <td className={Number(item.difference) < 0 ? "seller-negative" : "seller-amount"}>{item.counted_quantity === null ? "—" : (Number(item.difference) > 0 ? "+" : "") + number(item.difference) + " " + item.product.unit}</td>
               </tr>)}
             </tbody></table></div>
+            <div className="seller-mobile-cards seller-stock-mobile-list">{selectedInventory.items.map((item) => <article className="seller-mobile-card seller-stock-mobile-card" key={item.product_id}>
+              <div className="seller-mobile-card-heading"><div><strong>{item.product.name}</strong><small>{item.product.sku ?? item.product.unit}</small></div><span className={Number(item.difference) < 0 ? "seller-stock-badge low" : "seller-stock-badge"}>{item.counted_quantity === null ? "À compter" : "Comptage saisi"}</span></div>
+              <dl className="seller-mobile-card-grid">
+                <div><dt>Quantité théorique</dt><dd>{number(item.expected_quantity)} {item.product.unit}</dd></div>
+                <div><dt>Écart</dt><dd className={Number(item.difference) < 0 ? "seller-negative" : "seller-amount"}>{item.counted_quantity === null ? "—" : (Number(item.difference) > 0 ? "+" : "") + number(item.difference) + " " + item.product.unit}</dd></div>
+              </dl>
+              <label className="seller-stock-mobile-count-label">Comptage physique
+                {selectedInventory.status === "draft" ? <input aria-label={"Quantité comptée pour " + item.product.name} className="seller-stock-count" type="number" min="0" step="0.001" placeholder="Quantité réellement comptée" value={countValues[item.product_id] ?? ""} onChange={(event) => setCountValues((current) => ({ ...current, [item.product_id]: event.target.value }))} /> : <strong>{number(item.counted_quantity ?? 0)} {item.product.unit}</strong>}
+              </label>
+            </article>)}</div>
             {selectedInventory.status === "draft" && <div className="seller-stock-actions"><button className="seller-secondary" onClick={() => void saveCounts()} disabled={busy}><Save size={14} /> Enregistrer le comptage</button><button className="seller-primary" onClick={() => void finalizeInventory()} disabled={busy}><ClipboardCheck size={14} /> Clôturer et appliquer les écarts</button></div>}
           </> : selectedInventory ? <div className="seller-stock-empty">Aucun produit à compter dans cet inventaire.</div> : <div className="seller-stock-empty">Choisissez une ligne dans la liste des inventaires.</div>}
         </section>
