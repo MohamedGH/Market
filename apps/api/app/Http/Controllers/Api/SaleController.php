@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Models\OnlineOrder;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\StockItem;
@@ -143,6 +144,12 @@ class SaleController extends VendorController
                 $terminalSession !== null,
                 409,
                 'Cette clé d’idempotence est déjà utilisée par une session de paiement Stripe.',
+            );
+
+            abort_if(
+                OnlineOrder::query()->where('idempotency_key', $data['idempotency_key'])->exists(),
+                409,
+                'Cette clé d’idempotence est déjà utilisée par une commande en ligne.',
             );
 
             if ($marketId !== null && ! $vendor->markets()->whereKey($marketId)->exists()) {
