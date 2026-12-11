@@ -514,7 +514,7 @@ class MarketplaceCheckoutTest extends TestCase
         ])->assertCreated();
 
         $order = OnlineOrder::query()->firstOrFail();
-        App\Models\StockItem::query()
+        \App\Models\StockItem::query()
             ->where('product_id', $seller['product_id'])
             ->update(['quantity' => 1]);
 
