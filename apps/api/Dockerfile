@@ -18,7 +18,7 @@ RUN set -eux; \
         libsqlite3-0 \
         libxml2 \
         libzip4 \
-        \${PHPIZE_DEPS} \
+        ${PHPIZE_DEPS} \
         libcurl4-openssl-dev \
         libicu-dev \
         libonig-dev \
@@ -46,7 +46,7 @@ RUN set -eux; \
     pecl install redis; \
     docker-php-ext-enable redis; \
     apt-get purge -y --auto-remove \
-        \${PHPIZE_DEPS} \
+        ${PHPIZE_DEPS} \
         libcurl4-openssl-dev \
         libicu-dev \
         libonig-dev \

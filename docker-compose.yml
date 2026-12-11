@@ -17,14 +17,14 @@ services:
       DB_CONNECTION: pgsql
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_DATABASE: \${MARKET_DB_DATABASE:-marche_connect}
-      DB_USERNAME: \${MARKET_DB_USERNAME:-marche}
-      DB_PASSWORD: \${MARKET_DB_PASSWORD:-marche_local_dev}
+      DB_DATABASE: ${MARKET_DB_DATABASE:-marche_connect}
+      DB_USERNAME: ${MARKET_DB_USERNAME:-marche}
+      DB_PASSWORD: ${MARKET_DB_PASSWORD:-marche_local_dev}
       REDIS_CLIENT: phpredis
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       MEILISEARCH_HOST: http://meilisearch:7700
-      MEILISEARCH_KEY: \${MEILI_MASTER_KEY:-marche-connect-local-master-key}
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-marche-connect-local-master-key}
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,9 +44,9 @@ services:
     image: postgis/postgis:17-3.5
     restart: unless-stopped
     environment:
-      POSTGRES_DB: \${MARKET_DB_DATABASE:-marche_connect}
-      POSTGRES_USER: \${MARKET_DB_USERNAME:-marche}
-      POSTGRES_PASSWORD: \${MARKET_DB_PASSWORD:-marche_local_dev}
+      POSTGRES_DB: ${MARKET_DB_DATABASE:-marche_connect}
+      POSTGRES_USER: ${MARKET_DB_USERNAME:-marche}
+      POSTGRES_PASSWORD: ${MARKET_DB_PASSWORD:-marche_local_dev}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -81,7 +81,7 @@ services:
     environment:
       MEILI_ENV: development
       MEILI_NO_ANALYTICS: "true"
-      MEILI_MASTER_KEY: \${MEILI_MASTER_KEY:-marche-connect-local-master-key}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-marche-connect-local-master-key}
     ports:
       - "127.0.0.1:7700:7700"
     volumes:

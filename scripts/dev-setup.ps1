@@ -33,7 +33,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw "Node.js 22.12 ou supérieur est requis pour le frontend."
 }
 
-$nodeVersionText = (& node --version).Trim().TrimStart("v")
+$nodeVersionText = (& node --version).Trim().TrimStart([char]'v')
 if ([version]$nodeVersionText -lt [version]"22.12.0") {
     throw "Node.js 22.12 ou supérieur est requis. Version détectée : $nodeVersionText"
 }
