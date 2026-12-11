@@ -454,6 +454,109 @@ class MarketplaceCheckoutTest extends TestCase
     }
 
 
+    public function test_checkout_recovers_existing_stripe_refund_without_posting_a_second_refund(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.webhook_secret' => 'whsec_market_checkout',
+            'services.stripe.platform_fee_percent' => 10,
+        ]);
+
+        $refundPosts = 0;
+        Http::fake(function ($request) use (&$refundPosts) {
+            if ($request->url() === 'https://api.stripe.com/v1/accounts/acct_market_checkout_test') {
+                return Http::response([
+                    'id' => 'acct_market_checkout_test',
+                    'charges_enabled' => true,
+                    'payouts_enabled' => true,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/checkout/sessions') {
+                return Http::response([
+                    'id' => 'cs_test_existing_refund',
+                    'url' => 'https://checkout.stripe.test/existing-refund',
+                    'status' => 'open',
+                    'expires_at' => now()->addMinutes(45)->timestamp,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'GET') {
+                return Http::response([
+                    'data' => [[
+                        'id' => 're_test_existing_market_refund',
+                        'status' => 'succeeded',
+                        'payment_intent' => 'pi_market_existing_refund',
+                        'amount' => 900,
+                        'currency' => 'eur',
+                        'metadata' => ['market_order_id' => (string) OnlineOrder::query()->value('id')],
+                    ]],
+                    'has_more' => false,
+                ], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'POST') {
+                $refundPosts++;
+
+                return Http::response([
+                    'error' => ['message' => 'A second refund must not be created'],
+                ], 500);
+            }
+
+            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+        });
+
+        $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 2]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        App\Models\StockItem::query()
+            ->where('product_id', $seller['product_id'])
+            ->update(['quantity' => 1]);
+
+        $event = [
+            'id' => 'evt_market_checkout_existing_refund',
+            'object' => 'event',
+            'type' => 'checkout.session.completed',
+            'data' => ['object' => [
+                'id' => 'cs_test_existing_refund',
+                'object' => 'checkout.session',
+                'payment_status' => 'paid',
+                'currency' => 'eur',
+                'amount_total' => 900,
+                'payment_intent' => 'pi_market_existing_refund',
+                'metadata' => [
+                    'market_order_id' => (string) $order->id,
+                    'vendor_id' => (string) $order->vendor_id,
+                ],
+            ]],
+        ];
+
+        // Ensure the fake list response is tied to this exact order.
+        $eventPayload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$eventPayload, 'whsec_market_checkout');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $eventPayload)->assertOk();
+
+        $this->assertSame(0, $refundPosts);
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refunded',
+            'stripe_payment_intent_id' => 'pi_market_existing_refund',
+        ]);
+        Http::assertSentCount(3);
+    }
+
     public function test_checkout_refund_transport_failure_can_be_retried_with_the_same_stripe_idempotency_key(): void
     {
         $seller = $this->publishedSellerProduct();
