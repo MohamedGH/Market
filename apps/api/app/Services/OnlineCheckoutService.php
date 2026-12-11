@@ -398,6 +398,12 @@ class OnlineCheckoutService
         }
 
         $inventoryConflict = DB::transaction(function () use ($order, $paymentIntent): bool {
+            // Keep the same lock order as cash sales and stock operations:
+            // seller first, then order, then stock. Otherwise a cash till can
+            // hold the seller while this webhook holds stock and waits on the
+            // sales.vendor_id foreign-key check.
+            Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
+
             $lockedOrder = OnlineOrder::query()->with('items')->lockForUpdate()->findOrFail($order->id);
             if ($lockedOrder->status === 'paid' || in_array($lockedOrder->status, ['refunded', 'refund_pending'], true)) {
                 return false;
@@ -470,7 +476,7 @@ class OnlineCheckoutService
             ]);
 
             return false;
-        });
+        }, 3);
 
         if ($inventoryConflict) {
             $this->refundUnexpectedPayment($order, $paymentIntent);

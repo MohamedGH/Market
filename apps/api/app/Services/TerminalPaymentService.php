@@ -216,6 +216,11 @@ class TerminalPaymentService
 
         try {
             DB::transaction(function () use ($session, $vendor, $intent, $actionStatus): void {
+                // All sale-producing paths acquire locks in the same order.
+                // Taking the stock lock before the seller can deadlock against
+                // a cash sale that holds the seller and is waiting for stock.
+                Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+
                 $lockedSession = TerminalPaymentSession::query()
                     ->whereKey($session->id)
                     ->lockForUpdate()
@@ -247,6 +252,7 @@ class TerminalPaymentService
                     ->whereIn('product_id', $productIds)
                     ->where('location_type', $locationType)
                     ->where('location_id', $locationId)
+                    ->orderBy('product_id')
                     ->lockForUpdate()
                     ->get()
                     ->keyBy('product_id');
