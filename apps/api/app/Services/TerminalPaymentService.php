@@ -28,7 +28,7 @@ class TerminalPaymentService
     public function synchronize(TerminalPaymentSession $session): array
     {
         $session->refresh();
-        if (in_array($session->status, ['paid', 'cancelled', 'refunded'], true)) {
+        if (in_array($session->status, ['paid', 'cancelled', 'refunded', 'refund_pending', 'refund_required'], true)) {
             return $this->present($session);
         }
 
@@ -64,6 +64,7 @@ class TerminalPaymentService
         $intentStatus = $intent['status'] ?? null;
 
         if (in_array($intentStatus, ['requires_capture', 'succeeded'], true)) {
+            $this->assertPaymentIntentMatchesSession($intent, $session, $vendor);
             $this->captureAndCreateSale($session, $intent, $actionStatus);
         } else {
             $nextStatus = match (true) {
@@ -257,6 +258,7 @@ class TerminalPaymentService
                     }
                 }
 
+                $this->assertPaymentIntentMatchesSession($intent, $lockedSession, $vendor);
                 $intentStatus = $intent['status'] ?? null;
                 if ($intentStatus === 'requires_capture') {
                     $captured = $this->stripe->request(
@@ -266,6 +268,7 @@ class TerminalPaymentService
                         $vendor->stripe_account_id,
                         'market-terminal-capture-'.$lockedSession->id,
                     );
+                    $this->assertPaymentIntentMatchesSession($captured, $lockedSession, $vendor);
                     $intentStatus = $captured['status'] ?? null;
                 }
 
@@ -356,30 +359,151 @@ class TerminalPaymentService
                     }
                 }, 3);
             } elseif (($latestIntent['status'] ?? null) === 'succeeded') {
-                $this->stripe->request(
+                $refund = $this->stripe->request(
                     'POST',
                     '/v1/refunds',
-                    ['payment_intent' => $session->stripe_payment_intent_id],
+                    [
+                        'payment_intent' => $session->stripe_payment_intent_id,
+                        'metadata[market_connect_terminal_session_id]' => (string) $session->id,
+                        'metadata[market_connect_vendor_id]' => (string) $vendor->id,
+                    ],
                     $vendor->stripe_account_id,
                     'market-terminal-refund-'.$session->id,
                 );
-                DB::transaction(function () use ($session, $exception): void {
+                $refundStatus = $refund['status'] ?? 'pending';
+                $nextStatus = match ($refundStatus) {
+                    'succeeded' => 'refunded',
+                    'failed' => 'refund_required',
+                    default => 'refund_pending',
+                };
+
+                DB::transaction(function () use ($session, $exception, $nextStatus): void {
                     $locked = TerminalPaymentSession::query()
                         ->whereKey($session->id)
                         ->lockForUpdate()
                         ->firstOrFail();
 
-                    if ($locked->sale_id === null && $locked->status !== 'paid') {
-                        $locked->update([
-                            'status' => 'refunded',
-                            'failure_code' => 'stock_conflict',
-                            'failure_message' => $exception->getMessage().' Un remboursement a été demandé à Stripe.',
-                        ]);
+                    // A webhook may arrive before the synchronous refund response.
+                    // Never let that later response regress a confirmed outcome.
+                    if (in_array($locked->status, ['paid', 'cancelled', 'refunded', 'refund_required'], true)) {
+                        return;
                     }
+
+                    $locked->update([
+                        'status' => $nextStatus,
+                        'failure_code' => $nextStatus === 'refunded' ? null : 'stock_conflict',
+                        'failure_message' => $nextStatus === 'refunded'
+                            ? null
+                            : ($nextStatus === 'refund_required'
+                                ? $exception->getMessage().' Stripe indique que le remboursement a échoué. Vérification manuelle nécessaire.'
+                                : $exception->getMessage().' Le remboursement est en cours de confirmation par Stripe.'),
+                    ]);
                 }, 3);
             }
 
             return;
+        }
+    }
+
+    /**
+     * Synchronize a Terminal refund webhook without allowing late events to
+     * move a confirmed refund backwards.
+     *
+     * @param array<string, mixed> $refund
+     */
+    public function handleRefundEvent(array $refund, ?string $connectedAccountId = null): void
+    {
+        $sessionId = data_get($refund, 'metadata.market_connect_terminal_session_id');
+        $vendorId = data_get($refund, 'metadata.market_connect_vendor_id');
+        $paymentIntentId = $refund['payment_intent'] ?? null;
+        $status = $refund['status'] ?? null;
+
+        if (
+            ! is_numeric($sessionId)
+            || ! is_numeric($vendorId)
+            || ! is_string($paymentIntentId)
+            || ! in_array($status, ['pending', 'succeeded', 'failed'], true)
+        ) {
+            return;
+        }
+
+        $session = TerminalPaymentSession::query()
+            ->with('vendor')
+            ->whereKey((int) $sessionId)
+            ->first();
+
+        if (
+            ! $session
+            || (int) $session->vendor_id !== (int) $vendorId
+            || $session->stripe_payment_intent_id !== $paymentIntentId
+            || ($connectedAccountId !== null && $session->vendor?->stripe_account_id !== $connectedAccountId)
+        ) {
+            return;
+        }
+
+        DB::transaction(function () use ($session, $status): void {
+            $locked = TerminalPaymentSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (in_array($locked->status, ['paid', 'cancelled', 'refunded'], true) || $locked->sale_id !== null) {
+                return;
+            }
+
+            $nextStatus = match ($status) {
+                'succeeded' => 'refunded',
+                'failed' => 'refund_required',
+                default => 'refund_pending',
+            };
+
+            // A late pending delivery must not undo an actionable failure.
+            if ($locked->status === 'refund_required' && $nextStatus === 'refund_pending') {
+                return;
+            }
+
+            $locked->update([
+                'status' => $nextStatus,
+                'failure_code' => $nextStatus === 'refund_required' ? 'refund_failed' : null,
+                'failure_message' => match ($nextStatus) {
+                    'refund_pending' => 'Le paiement a été capturé, mais le remboursement est encore en cours de confirmation.',
+                    'refund_required' => 'Stripe a signalé un échec du remboursement. Une vérification manuelle est nécessaire.',
+                    default => null,
+                },
+            ]);
+        }, 3);
+    }
+
+    /**
+     * Verify the connected-account PaymentIntent is exactly the one created
+     * for this immutable checkout session before capturing or recording a sale.
+     *
+     * @param array<string, mixed> $intent
+     */
+    private function assertPaymentIntentMatchesSession(
+        array $intent,
+        TerminalPaymentSession $session,
+        Vendor $vendor,
+    ): void {
+        $expectedAmount = (int) round((float) $session->total * 100);
+        $metadata = is_array($intent['metadata'] ?? null) ? $intent['metadata'] : [];
+        $status = $intent['status'] ?? null;
+
+        $matches = ($intent['id'] ?? null) === $session->stripe_payment_intent_id
+            && (int) ($intent['amount'] ?? -1) === $expectedAmount
+            && strtolower((string) ($intent['currency'] ?? '')) === strtolower((string) $session->currency)
+            && (string) ($metadata['market_connect_vendor_id'] ?? '') === (string) $vendor->id
+            && (string) ($metadata['market_connect_terminal_session_id'] ?? '') === (string) $session->id
+            && (string) ($metadata['market_connect_market_id'] ?? '') === (string) ($session->market_id ?? '');
+
+        if ($status === 'succeeded') {
+            $matches = $matches && (int) ($intent['amount_received'] ?? -1) === $expectedAmount;
+        } elseif ($status === 'requires_capture' && array_key_exists('amount_capturable', $intent)) {
+            $matches = $matches && (int) $intent['amount_capturable'] === $expectedAmount;
+        }
+
+        if (! $matches) {
+            throw new RuntimeException('Les détails du paiement Stripe ne correspondent pas à la session de caisse. Aucune vente ne sera enregistrée.');
         }
     }
 

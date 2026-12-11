@@ -45,6 +45,52 @@ class VendorWorkspaceTest extends TestCase
             ->assertJsonPath('user.id', $account['user_id']);
     }
 
+    public function test_registration_and_login_normalize_email_case_and_whitespace(): void
+    {
+        $payload = [
+            'name' => 'Camille Marchand',
+            'email' => '  CAMILLE@Example.Test  ',
+            'password' => 'market-connect-strong-password',
+            'password_confirmation' => 'market-connect-strong-password',
+            'business_name' => 'Les Jardins du Marché',
+        ];
+
+        $this->postJson('/api/auth/register', $payload)
+            ->assertCreated()
+            ->assertJsonPath('user.email', 'camille@example.test');
+
+        $this->assertDatabaseHas('users', ['email' => 'camille@example.test']);
+
+        $this->postJson('/api/auth/register', array_merge($payload, [
+            'email' => 'camille@example.test',
+            'business_name' => 'Deuxième stand',
+        ]))->assertUnprocessable()->assertJsonValidationErrors('email');
+
+        $this->postJson('/api/auth/login', [
+            'email' => ' CAMILLE@EXAMPLE.TEST ',
+            'password' => 'market-connect-strong-password',
+        ])->assertOk()->assertJsonPath('user.email', 'camille@example.test');
+
+        $this->assertDatabaseCount('users', 1);
+    }
+
+    public function test_expense_creation_requires_an_idempotency_key(): void
+    {
+        $account = $this->registerVendor();
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$account['vendor_id'].'/expenses', [
+                'category' => 'Transport',
+                'label' => 'Carburant',
+                'amount' => 12.50,
+                'spent_on' => now()->toDateString(),
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('idempotency_key');
+
+        $this->assertDatabaseCount('expenses', 0);
+    }
+
     public function test_vendor_endpoints_require_authentication_and_enforce_ownership(): void
     {
         $account = $this->registerVendor();
@@ -421,6 +467,189 @@ class VendorWorkspaceTest extends TestCase
         $this->assertDatabaseCount('terminal_payment_sessions', 1);
         $this->assertDatabaseCount('sales', 0);
         $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 5]);
+    }
+
+    public function test_terminal_payment_rejects_a_payment_intent_with_a_different_amount_before_capture(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+
+        $vendor = \App\Models\Vendor::query()->findOrFail($account['vendor_id']);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_terminal_test',
+            'stripe_terminal_reader_id' => 'tmr_market_terminal_test',
+            'stripe_charges_enabled' => true,
+        ]);
+
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Poires',
+            'price' => 4,
+            'cost_price' => 1,
+            'unit' => 'kg',
+            'initial_stock' => 2,
+        ])->assertCreated()->json('data');
+
+        $session = $vendor->terminalPaymentSessions()->create([
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_payment_intent_id' => 'pi_market_terminal_mismatch',
+            'items' => [[
+                'product_id' => $product['id'],
+                'label' => 'Poires',
+                'quantity' => 1,
+                'unit_price' => 4,
+                'cost_price' => 1,
+                'line_total' => 4,
+            ]],
+            'subtotal' => 4,
+            'discount_total' => 0,
+            'total' => 4,
+            'currency' => 'eur',
+            'status' => 'in_progress',
+        ]);
+
+        $metadata = [
+            'market_connect_vendor_id' => (string) $vendor->id,
+            'market_connect_terminal_session_id' => (string) $session->id,
+            'market_connect_market_id' => '',
+        ];
+        Http::fake([
+            'https://api.stripe.com/v1/payment_intents/pi_market_terminal_mismatch' => Http::response([
+                'id' => 'pi_market_terminal_mismatch',
+                'status' => 'requires_capture',
+                'amount' => 399,
+                'amount_capturable' => 399,
+                'currency' => 'eur',
+                'metadata' => $metadata,
+            ], 200),
+            'https://api.stripe.com/v1/terminal/readers/tmr_market_terminal_test' => Http::response([
+                'id' => 'tmr_market_terminal_test',
+                'action' => ['status' => 'succeeded'],
+            ], 200),
+        ]);
+
+        $this->withHeaders($headers)
+            ->getJson('/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions/'.$session->id)
+            ->assertServerError();
+
+        Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/capture'));
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 2]);
+    }
+
+    public function test_terminal_stock_conflict_does_not_claim_a_pending_refund_is_already_refunded(): void
+    {
+        $account = $this->registerVendor();
+        $headers = ['Authorization' => 'Bearer '.$account['token']];
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.webhook_secret' => 'whsec_market_terminal',
+        ]);
+
+        $vendor = \App\Models\Vendor::query()->findOrFail($account['vendor_id']);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_terminal_test',
+            'stripe_terminal_reader_id' => 'tmr_market_terminal_test',
+            'stripe_charges_enabled' => true,
+        ]);
+
+        $product = $this->withHeaders($headers)->postJson('/api/vendor/'.$account['vendor_id'].'/products', [
+            'name' => 'Fraises',
+            'price' => 4,
+            'cost_price' => 1.5,
+            'unit' => 'barquette',
+            'initial_stock' => 0,
+        ])->assertCreated()->json('data');
+
+        $session = $vendor->terminalPaymentSessions()->create([
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_payment_intent_id' => 'pi_market_terminal_stock_conflict',
+            'items' => [[
+                'product_id' => $product['id'],
+                'label' => 'Fraises',
+                'quantity' => 1,
+                'unit_price' => 4,
+                'cost_price' => 1.5,
+                'line_total' => 4,
+            ]],
+            'subtotal' => 4,
+            'discount_total' => 0,
+            'total' => 4,
+            'currency' => 'eur',
+            'status' => 'in_progress',
+        ]);
+
+        $metadata = [
+            'market_connect_vendor_id' => (string) $vendor->id,
+            'market_connect_terminal_session_id' => (string) $session->id,
+            'market_connect_market_id' => '',
+        ];
+        Http::fake([
+            'https://api.stripe.com/v1/payment_intents/pi_market_terminal_stock_conflict' => Http::response([
+                'id' => 'pi_market_terminal_stock_conflict',
+                'status' => 'succeeded',
+                'amount' => 400,
+                'amount_received' => 400,
+                'currency' => 'eur',
+                'metadata' => $metadata,
+            ], 200),
+            'https://api.stripe.com/v1/terminal/readers/tmr_market_terminal_test' => Http::response([
+                'id' => 'tmr_market_terminal_test',
+                'action' => ['status' => 'succeeded'],
+            ], 200),
+            'https://api.stripe.com/v1/refunds' => Http::response([
+                'id' => 're_market_terminal_pending',
+                'status' => 'pending',
+                'payment_intent' => 'pi_market_terminal_stock_conflict',
+            ], 200),
+        ]);
+
+        $path = '/api/vendor/'.$account['vendor_id'].'/payments/terminal/sessions/'.$session->id;
+        $this->withHeaders($headers)
+            ->getJson($path)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'refund_pending');
+
+        $this->assertDatabaseCount('sales', 0);
+        $this->assertDatabaseHas('terminal_payment_sessions', [
+            'id' => $session->id,
+            'status' => 'refund_pending',
+        ]);
+
+        $event = [
+            'id' => 'evt_market_terminal_refund_succeeded',
+            'object' => 'event',
+            'type' => 'refund.updated',
+            'account' => 'acct_market_terminal_test',
+            'data' => ['object' => [
+                'id' => 're_market_terminal_pending',
+                'object' => 'refund',
+                'status' => 'succeeded',
+                'payment_intent' => 'pi_market_terminal_stock_conflict',
+                'metadata' => [
+                    'market_connect_terminal_session_id' => (string) $session->id,
+                    'market_connect_vendor_id' => (string) $vendor->id,
+                ],
+            ]],
+        ];
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = (string) time();
+        $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$payload, 'whsec_market_terminal');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $payload)->assertOk()->assertJsonPath('received', true);
+
+        $this->assertDatabaseHas('terminal_payment_sessions', [
+            'id' => $session->id,
+            'status' => 'refunded',
+        ]);
+        $this->assertDatabaseHas('stock_items', ['product_id' => $product['id'], 'quantity' => 0]);
+        Http::assertSent(fn ($request): bool =>
+            $request->url() === 'https://api.stripe.com/v1/refunds'
+            && str_contains($request->body(), 'metadata%5Bmarket_connect_terminal_session_id%5D='.$session->id)
+        );
     }
 
     public function test_terminal_payment_requires_a_stripe_connected_reader(): void

@@ -74,6 +74,13 @@ class StripeWebhookController
                 }
             }
 
+            if ($type === 'refund.updated' && is_array($object)) {
+                $this->payments->handleRefundEvent(
+                    $object,
+                    is_string($connectedAccountId) ? $connectedAccountId : null,
+                );
+            }
+
             if (in_array($type, [
                 'checkout.session.completed',
                 'checkout.session.expired',
