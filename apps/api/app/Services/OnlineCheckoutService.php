@@ -717,6 +717,26 @@ class OnlineCheckoutService
     private function submitClaimedRefund(OnlineOrder $order, string $paymentIntent): void
     {
         try {
+            // Recover a refund accepted by Stripe if the PHP process stopped
+            // after the POST but before it could persist the response. Stripe
+            // idempotency keys expire after a retention window; looking up by
+            // PaymentIntent + our order metadata also protects delayed retries.
+            $existingRefunds = $this->stripe->request('GET', '/v1/refunds', [
+                'payment_intent' => $paymentIntent,
+                'limit' => 100,
+            ]);
+
+            foreach (($existingRefunds['data'] ?? []) as $existingRefund) {
+                if (
+                    is_array($existingRefund)
+                    && (string) data_get($existingRefund, 'metadata.market_order_id') === (string) $order->id
+                ) {
+                    $this->updateClaimedRefundOutcome($order, $paymentIntent, $existingRefund);
+
+                    return;
+                }
+            }
+
             $refund = $this->stripe->request('POST', '/v1/refunds', [
                 'payment_intent' => $paymentIntent,
                 'reverse_transfer' => 'true',
@@ -729,17 +749,23 @@ class OnlineCheckoutService
             // A timeout can happen after Stripe accepted the request. Keep the
             // stable Stripe idempotency key so the next delivery safely resumes
             // the same refund rather than creating a second one.
-            $this->updateClaimedRefundOutcome($order, $paymentIntent, 'failed');
+            $this->updateClaimedRefundOutcome($order, $paymentIntent, ['status' => 'failed']);
 
             throw new RuntimeException('Le paiement est confirmé, mais Stripe n’a pas confirmé le remboursement. Le webhook doit être réessayé.', previous: $exception);
         }
 
-        $this->updateClaimedRefundOutcome($order, $paymentIntent, (string) ($refund['status'] ?? 'pending'));
+        $this->updateClaimedRefundOutcome($order, $paymentIntent, $refund);
     }
 
-    private function updateClaimedRefundOutcome(OnlineOrder $order, string $paymentIntent, string $refundStatus): void
+    /**
+     * Apply the Stripe Refund object without allowing an HTTP response or
+     * out-of-order webhook to regress a newer local state.
+     *
+     * @param array<string, mixed> $refund
+     */
+    private function updateClaimedRefundOutcome(OnlineOrder $order, string $paymentIntent, array $refund): void
     {
-        DB::transaction(function () use ($order, $paymentIntent, $refundStatus): void {
+        DB::transaction(function () use ($order, $paymentIntent, $refund): void {
             Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
 
             $lockedOrder = OnlineOrder::query()
@@ -753,6 +779,21 @@ class OnlineCheckoutService
                 || ! hash_equals((string) $lockedOrder->stripe_payment_intent_id, $paymentIntent)
             ) {
                 return;
+            }
+
+            $refundStatus = (string) ($refund['status'] ?? 'pending');
+            $refundPaymentIntent = $refund['payment_intent'] ?? null;
+            $expectedAmount = (int) round((float) $lockedOrder->total * 100);
+            $amountMatches = ! array_key_exists('amount', $refund)
+                || (int) $refund['amount'] === $expectedAmount;
+            $currencyMatches = ! isset($refund['currency'])
+                || strtolower((string) $refund['currency']) === strtolower((string) $lockedOrder->currency);
+            $paymentIntentMatches = ! is_string($refundPaymentIntent)
+                || $refundPaymentIntent === ''
+                || hash_equals($paymentIntent, $refundPaymentIntent);
+
+            if ($refundStatus === 'succeeded' && (! $amountMatches || ! $currencyMatches || ! $paymentIntentMatches)) {
+                $refundStatus = 'failed';
             }
 
             $nextStatus = match ($refundStatus) {
