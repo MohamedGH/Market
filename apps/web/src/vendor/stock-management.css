@@ -99,3 +99,8 @@
  .seller-stock-manager .seller-stock-actions{gap:7px}
  .seller-stock-manager .seller-stock-actions button{min-height:40px;justify-content:center}
 }
+
+@media(max-width:640px){
+ .seller-stock-manager .seller-panel-heading{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+ .seller-stock-manager .seller-panel-heading>button{width:100%;min-height:40px;justify-content:center}
+}

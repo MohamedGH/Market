@@ -391,6 +391,8 @@ test("Demandes clients — consulter les commandes et leurs statuts", async ({ p
   await expect(orderView.getByText("En attente de paiement")).toBeVisible();
   await expect(orderView.getByText("Thomas Bernard")).toBeVisible();
   await expect(orderView.getByText("Payée")).toBeVisible();
+  await expect(orderView.getByText("#000501")).toBeVisible();
+  await expect(orderView.getByText("#000502")).toBeVisible();
   if (testInfo.project.name === "mobile-chromium") await expect(page.locator(".seller-desktop-table")).toBeHidden();
   await capture(page, testInfo, "commandes-clients.png");
   await expectNoHorizontalOverflow(page);
