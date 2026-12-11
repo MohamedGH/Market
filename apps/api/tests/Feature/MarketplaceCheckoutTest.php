@@ -588,6 +588,7 @@ class MarketplaceCheckoutTest extends TestCase
             'platform_fee' => 0,
             'total' => 9,
             'currency' => 'eur',
+            'stripe_payment_intent_id' => 'pi_test_late_refund',
             'status' => 'paid',
             'expires_at' => now()->addMinutes(10),
             'paid_at' => now(),
@@ -618,6 +619,22 @@ class MarketplaceCheckoutTest extends TestCase
 
         $order->update(['status' => 'refund_required']);
         $sendEvent([
+            'id' => 'evt_wrong_payment_intent_refund',
+            'object' => 'event',
+            'type' => 'refund.updated',
+            'data' => ['object' => [
+                'id' => 're_wrong_payment_intent',
+                'object' => 'refund',
+                'status' => 'succeeded',
+                'payment_intent' => 'pi_not_this_order',
+                'amount' => 900,
+                'currency' => 'eur',
+                'metadata' => ['market_order_id' => (string) $order->id],
+            ]],
+        ]);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'refund_required']);
+
+        $sendEvent([
             'id' => 'evt_late_refund_pending',
             'object' => 'event',
             'type' => 'refund.updated',
@@ -625,6 +642,9 @@ class MarketplaceCheckoutTest extends TestCase
                 'id' => 're_test_late_refund',
                 'object' => 'refund',
                 'status' => 'pending',
+                'payment_intent' => 'pi_test_late_refund',
+                'amount' => 900,
+                'currency' => 'eur',
                 'metadata' => ['market_order_id' => (string) $order->id],
             ]],
         ]);
@@ -638,6 +658,9 @@ class MarketplaceCheckoutTest extends TestCase
                 'id' => 're_test_late_refund',
                 'object' => 'refund',
                 'status' => 'succeeded',
+                'payment_intent' => 'pi_test_late_refund',
+                'amount' => 900,
+                'currency' => 'eur',
                 'metadata' => ['market_order_id' => (string) $order->id],
             ]],
         ]);
