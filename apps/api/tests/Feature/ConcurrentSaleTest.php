@@ -881,6 +881,10 @@ class ConcurrentSaleTest extends TestCase
                         $refundLogPath = $action['refund_log_path'] ?? null;
                         Http::fake(function ($request) use ($refundLogPath) {
                             if (str_contains($request->url(), '/v1/refunds')) {
+                                if ($request->method() === 'GET') {
+                                    return Http::response(['data' => [], 'has_more' => false], 200);
+                                }
+
                                 if (is_string($refundLogPath) && $refundLogPath !== '') {
                                     file_put_contents(
                                         $refundLogPath,
