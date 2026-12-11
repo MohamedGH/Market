@@ -464,11 +464,28 @@ class OnlineCheckoutService
 
             $lockedOrder = OnlineOrder::query()->with('items')->lockForUpdate()->findOrFail($order->id);
 
-            if (in_array($lockedOrder->status, ['paid', 'refunded', 'refund_pending'], true)) {
+            if (in_array($lockedOrder->status, ['paid', 'refunded'], true)) {
                 return false;
             }
 
             $this->assertPaymentIntentMatchesOrder($lockedOrder, $paymentIntent);
+
+            // A duplicate arriving while the request is active is ignored.
+            // If the process died after claiming the row, a stale claim can be
+            // recovered; submitClaimedRefund first looks up Stripe's refund list
+            // so this recovery cannot create a second refund.
+            if ($lockedOrder->status === 'refund_pending') {
+                if (! $this->isRefundClaimStale($lockedOrder)) {
+                    return false;
+                }
+
+                $lockedOrder->update([
+                    'stripe_payment_intent_id' => $paymentIntent,
+                    'status' => 'refund_pending',
+                ]);
+
+                return true;
+            }
 
             // A previous attempt may have failed at Stripe or timed out. A
             // repeated paid Checkout event can reclaim that actionable state,
@@ -682,11 +699,18 @@ class OnlineCheckoutService
                 ->lockForUpdate()
                 ->findOrFail($order->id);
 
-            if (in_array($lockedOrder->status, ['paid', 'refunded', 'refund_pending'], true)) {
+            if (in_array($lockedOrder->status, ['paid', 'refunded'], true)) {
                 return false;
             }
 
-            if (! in_array($lockedOrder->status, ['pending', 'failed', 'expired', 'refund_required'], true)) {
+            if (
+                $lockedOrder->status === 'refund_pending'
+                && ! $this->isRefundClaimStale($lockedOrder)
+            ) {
+                return false;
+            }
+
+            if (! in_array($lockedOrder->status, ['pending', 'failed', 'expired', 'refund_required', 'refund_pending'], true)) {
                 return false;
             }
 
@@ -702,6 +726,11 @@ class OnlineCheckoutService
 
             return true;
         }, 3);
+    }
+
+    private function isRefundClaimStale(OnlineOrder $order): bool
+    {
+        return ! $order->updated_at || $order->updated_at->lte(now()->subMinutes(2));
     }
 
     private function assertPaymentIntentMatchesOrder(OnlineOrder $order, string $paymentIntent): void
