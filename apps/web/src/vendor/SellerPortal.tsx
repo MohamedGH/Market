@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign, ClipboardList,
-  LogOut, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart, ShoppingBag,
+  LogOut, Menu, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart, ShoppingBag,
   Store, TrendingDown, TrendingUp, X, CreditCard,
 } from "lucide-react";
 import { ApiError, apiRequest } from "../lib/api";
@@ -81,6 +81,7 @@ function Empty({ title, description, action }: { title: string; description: str
 
 export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [view, setView] = useState<View>("overview");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [stock, setStock] = useState<Stock[]>([]);
   const [marketOptions, setMarketOptions] = useState<MarketOption[]>([]);
@@ -104,6 +105,15 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [syncing, setSyncing] = useState(false);
   const [pendingOperations, setPendingOperations] = useState<OfflineOperation[]>([]);
   const syncingRef = useRef(false);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [mobileNavOpen]);
 
   const base = "/vendor/" + vendor.id;
   const snapshotKey = "vendor-" + vendor.id;
@@ -659,16 +669,17 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
   return (
     <div className="seller-app">
-      <aside className="seller-sidebar">
+      {mobileNavOpen && <button type="button" className="seller-nav-scrim" aria-label="Fermer le menu" onClick={() => setMobileNavOpen(false)} />}
+      <aside className={"seller-sidebar" + (mobileNavOpen ? " is-open" : "")}>
         <div className="seller-logo"><span><Store size={21} /></span><strong>marché<span>connect</span></strong></div>
         <div className="seller-sidebar-caption">ESPACE PROFESSIONNEL</div>
         <div className="seller-business">
           <span className="seller-business-avatar">{vendor.business_name.slice(0, 1).toUpperCase()}</span>
           <div><strong>{vendor.business_name}</strong><small>{vendor.city || "Commerce ambulant"}</small></div>
         </div>
-        <nav className="seller-nav">
+        <nav className="seller-nav" id="seller-primary-navigation" aria-label="Navigation principale">
           <small>GESTION QUOTIDIENNE</small>
-          {nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><item.icon size={17} /><span>{item.label}</span></button>)}
+          {nav.map((item) => <button key={item.id} type="button" className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={() => { setView(item.id); setMobileNavOpen(false); }}><item.icon size={17} /><span>{item.label}</span></button>)}
         </nav>
         <div className="seller-sidebar-bottom">
           <div className="seller-user"><span>{user.name.slice(0, 1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.email}</small></div></div>
@@ -678,7 +689,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
       <main className="seller-main">
         <header className="seller-topbar">
-          <div><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
+          <div className="seller-topbar-crumb"><button type="button" className="seller-mobile-menu" onClick={() => setMobileNavOpen((open) => !open)} aria-label={mobileNavOpen ? "Fermer le menu" : "Ouvrir le menu"} aria-expanded={mobileNavOpen} aria-controls="seller-primary-navigation"><Menu size={19} /></button><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
           <div className="seller-top-actions"><span className="seller-live"><i className={offline ? "offline" : pendingOperations.length ? "pending" : ""} /> {offline ? "Hors connexion" : syncing ? "Synchronisation…" : pendingOperations.length ? "En attente de synchronisation" : "Synchronisé"}</span><button className="seller-icon-button" onClick={() => { void refresh(); void syncQueue(); }} title="Actualiser et synchroniser"><RefreshCw size={17} /></button></div>
         </header>
 
