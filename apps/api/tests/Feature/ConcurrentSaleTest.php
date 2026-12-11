@@ -3,9 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\Market;
+use App\Models\OnlineOrder;
 use App\Models\StockItem;
 use App\Models\TerminalPaymentSession;
 use App\Models\Vendor;
+use App\Services\OnlineCheckoutService;
 use App\Services\TerminalPaymentService;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
@@ -328,6 +330,328 @@ class ConcurrentSaleTest extends TestCase
      * @param array<int, array<string, mixed>> $actions
      * @return array<int, array{type:string, status:int, body:array<string, mixed>}>
      */
+    public function test_cash_terminal_and_online_checkout_compete_for_the_same_stock_without_double_deduction(): void
+    {
+        $this->requirePostgresProcessSupport();
+
+        $account = $this->createSeller('parallel-three-payments@example.test', 2);
+        $vendor = Vendor::query()->findOrFail($account['vendor_id']);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_three_flow_test',
+            'stripe_terminal_reader_id' => 'tmr_market_three_flow_test',
+            'stripe_charges_enabled' => true,
+        ]);
+
+        $terminalSession = $vendor->terminalPaymentSessions()->create([
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_payment_intent_id' => 'pi_market_three_flow_terminal',
+            'items' => [[
+                'product_id' => $account['product_id'],
+                'label' => 'Pommes simultanées',
+                'quantity' => 1,
+                'unit_price' => 3,
+                'cost_price' => 1,
+                'line_total' => 3,
+            ]],
+            'subtotal' => 3,
+            'discount_total' => 0,
+            'total' => 3,
+            'currency' => 'eur',
+            'status' => 'in_progress',
+            'reader_action_status' => 'succeeded',
+        ]);
+
+        $checkoutOrder = $this->createPendingCheckoutOrder(
+            $vendor,
+            $account['product_id'],
+            'cs_market_three_flow_checkout',
+            'pi_market_three_flow_checkout',
+        );
+
+        $responses = $this->dispatchActionsConcurrently([
+            [
+                'type' => 'cash',
+                'token' => $account['token'],
+                'path' => '/api/vendor/'.$vendor->id.'/sales',
+                'payload' => [
+                    'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+                    'payment_method' => 'cash',
+                    'idempotency_key' => (string) Str::uuid(),
+                ],
+            ],
+            [
+                'type' => 'stripe_terminal',
+                'session_id' => $terminalSession->id,
+                'payment_intent_id' => $terminalSession->stripe_payment_intent_id,
+                'vendor_id' => $vendor->id,
+                'reader_id' => $vendor->stripe_terminal_reader_id,
+            ],
+            [
+                'type' => 'stripe_checkout',
+                'order_id' => $checkoutOrder->id,
+                'checkout_session_id' => $checkoutOrder->stripe_checkout_session_id,
+                'payment_intent_id' => 'pi_market_three_flow_checkout',
+                'vendor_id' => $vendor->id,
+            ],
+        ]);
+
+        $cash = collect($responses)->firstWhere('type', 'cash');
+        $terminalResponse = collect($responses)->firstWhere('type', 'stripe_terminal');
+        $checkoutResponse = collect($responses)->firstWhere('type', 'stripe_checkout');
+
+        $this->assertNotNull($cash);
+        $this->assertNotNull($terminalResponse);
+        $this->assertNotNull($checkoutResponse);
+        $this->assertContains($cash['status'], [201, 422]);
+        $this->assertSame(200, $terminalResponse['status'], $terminalResponse['body']['error'] ?? 'Terminal synchronization failed');
+        $this->assertContains($terminalResponse['body']['status'] ?? null, ['paid', 'cancelled']);
+        $this->assertSame(200, $checkoutResponse['status'], $checkoutResponse['body']['error'] ?? 'Checkout webhook failed');
+        $this->assertContains($checkoutResponse['body']['status'] ?? null, ['paid', 'refunded']);
+
+        $terminalSession->refresh();
+        $checkoutOrder->refresh();
+
+        $acceptedCash = $cash['status'] === 201 ? 1 : 0;
+        $paidTerminal = $terminalSession->status === 'paid' ? 1 : 0;
+        $paidCheckout = $checkoutOrder->status === 'paid' ? 1 : 0;
+
+        $this->assertContains($terminalSession->status, ['paid', 'cancelled']);
+        $this->assertContains($checkoutOrder->status, ['paid', 'refunded']);
+        $this->assertSame(2, $acceptedCash + $paidTerminal + $paidCheckout);
+
+        $this->assertSame(2, DB::table('sales')->where('vendor_id', $vendor->id)->count());
+        $this->assertSame($acceptedCash, DB::table('sales')
+            ->where('vendor_id', $vendor->id)
+            ->where('payment_method', 'cash')
+            ->count());
+        $this->assertSame($paidTerminal + $paidCheckout, DB::table('sales')
+            ->where('vendor_id', $vendor->id)
+            ->where('payment_method', 'card')
+            ->count());
+
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $account['product_id'],
+            'location_type' => 'vendor',
+            'location_id' => $vendor->id,
+            'quantity' => 0,
+        ]);
+        $saleIds = DB::table('sales')->where('vendor_id', $vendor->id)->pluck('id');
+        $this->assertEquals(2.0, (float) DB::table('sale_items')->whereIn('sale_id', $saleIds)->sum('quantity'));
+        $this->assertSame(2, DB::table('stock_movements')
+            ->where('vendor_id', $vendor->id)
+            ->where('movement_type', 'sale')
+            ->count());
+        $this->assertEquals(-2.0, (float) DB::table('stock_movements')
+            ->where('vendor_id', $vendor->id)
+            ->where('movement_type', 'sale')
+            ->sum('quantity'));
+        $this->assertSame($checkoutOrder->status === 'paid', $checkoutOrder->sale_id !== null);
+        $this->assertSame($terminalSession->status === 'paid', $terminalSession->sale_id !== null);
+    }
+
+    public function test_duplicate_checkout_paid_webhooks_racing_cash_create_only_one_sale_or_refund(): void
+    {
+        $this->requirePostgresProcessSupport();
+
+        $account = $this->createSeller('parallel-checkout-webhook-retry@example.test', 1);
+        $vendor = Vendor::query()->findOrFail($account['vendor_id']);
+        $checkoutOrder = $this->createPendingCheckoutOrder(
+            $vendor,
+            $account['product_id'],
+            'cs_market_duplicate_checkout',
+            'pi_market_duplicate_checkout',
+        );
+
+        $checkoutAction = [
+            'type' => 'stripe_checkout',
+            'order_id' => $checkoutOrder->id,
+            'checkout_session_id' => $checkoutOrder->stripe_checkout_session_id,
+            'payment_intent_id' => 'pi_market_duplicate_checkout',
+            'vendor_id' => $vendor->id,
+        ];
+
+        $responses = $this->dispatchActionsConcurrently([
+            [
+                'type' => 'cash',
+                'token' => $account['token'],
+                'path' => '/api/vendor/'.$vendor->id.'/sales',
+                'payload' => [
+                    'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+                    'payment_method' => 'cash',
+                    'idempotency_key' => (string) Str::uuid(),
+                ],
+            ],
+            $checkoutAction,
+            $checkoutAction,
+        ]);
+
+        $cash = collect($responses)->firstWhere('type', 'cash');
+        $checkoutResponses = collect($responses)->where('type', 'stripe_checkout')->values();
+        $this->assertNotNull($cash);
+        $this->assertContains($cash['status'], [201, 422]);
+        $this->assertCount(2, $checkoutResponses);
+        foreach ($checkoutResponses as $response) {
+            $this->assertSame(200, $response['status'], $response['body']['error'] ?? 'Checkout webhook failed');
+            $this->assertContains($response['body']['status'] ?? null, ['paid', 'refunded']);
+        }
+
+        $checkoutOrder->refresh();
+        $this->assertContains($checkoutOrder->status, ['paid', 'refunded']);
+        $this->assertSame($checkoutOrder->status === 'paid', $checkoutOrder->sale_id !== null);
+        $this->assertSame(1, DB::table('sales')->where('vendor_id', $vendor->id)->count());
+        $this->assertSame(1, DB::table('stock_movements')
+            ->where('vendor_id', $vendor->id)
+            ->where('movement_type', 'sale')
+            ->count());
+        $this->assertEquals(0.0, (float) DB::table('stock_items')
+            ->where('product_id', $account['product_id'])
+            ->where('location_type', 'vendor')
+            ->where('location_id', $vendor->id)
+            ->value('quantity'));
+
+        if ($checkoutOrder->status === 'paid') {
+            $this->assertSame(422, $cash['status']);
+            $this->assertDatabaseHas('sales', ['id' => $checkoutOrder->sale_id, 'payment_method' => 'card']);
+        } else {
+            $this->assertSame(201, $cash['status']);
+            $this->assertDatabaseHas('sales', ['vendor_id' => $vendor->id, 'payment_method' => 'cash']);
+        }
+    }
+
+    public function test_cash_terminal_and_checkout_reject_idempotency_keys_owned_by_another_flow(): void
+    {
+        $account = $this->createSeller('cross-flow-three-way@example.test', 5);
+        $vendor = Vendor::query()->findOrFail($account['vendor_id']);
+        $vendor->update([
+            'stripe_account_id' => 'acct_market_checkout_cross_flow',
+            'stripe_terminal_reader_id' => 'tmr_market_checkout_cross_flow',
+            'stripe_charges_enabled' => true,
+        ]);
+        config([
+            'services.stripe.secret' => 'sk_test_market_cross_flow',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+        ]);
+        DB::table('products')->where('id', $account['product_id'])->update(['is_published' => true]);
+        Http::fake([
+            'https://api.stripe.com/v1/accounts/acct_market_checkout_cross_flow' => Http::response([
+                'id' => 'acct_market_checkout_cross_flow',
+                'charges_enabled' => true,
+                'payouts_enabled' => true,
+                'details_submitted' => true,
+            ], 200),
+        ]);
+
+        $onlineKey = (string) Str::uuid();
+        $this->createPendingCheckoutOrder(
+            $vendor,
+            $account['product_id'],
+            'cs_market_cross_flow_pending',
+            'pi_market_cross_flow_pending',
+            $onlineKey,
+        );
+
+        $cashPayload = [
+            'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+            'payment_method' => 'cash',
+            'idempotency_key' => $onlineKey,
+        ];
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$vendor->id.'/sales', $cashPayload)
+            ->assertStatus(409);
+
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$vendor->id.'/payments/terminal/sessions', [
+                'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+                'idempotency_key' => $onlineKey,
+            ])
+            ->assertStatus(409);
+
+        $terminalKey = (string) Str::uuid();
+        $vendor->terminalPaymentSessions()->create([
+            'idempotency_key' => $terminalKey,
+            'items' => [[
+                'product_id' => $account['product_id'],
+                'label' => 'Pommes simultanées',
+                'quantity' => 1,
+                'unit_price' => 3,
+                'cost_price' => 1,
+                'line_total' => 3,
+            ]],
+            'subtotal' => 3,
+            'discount_total' => 0,
+            'total' => 3,
+            'currency' => 'eur',
+            'status' => 'creating',
+        ]);
+
+        $this->postJson('/api/marketplace/vendors/'.$vendor->id.'/checkout', [
+            'customer_name' => 'Client en ligne',
+            'customer_email' => 'client@example.test',
+            'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+            'idempotency_key' => $terminalKey,
+        ])->assertStatus(409);
+
+        $cashKey = (string) Str::uuid();
+        $this->withToken($account['token'])
+            ->postJson('/api/vendor/'.$vendor->id.'/sales', [
+                'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+                'payment_method' => 'cash',
+                'idempotency_key' => $cashKey,
+            ])->assertCreated();
+
+        $this->postJson('/api/marketplace/vendors/'.$vendor->id.'/checkout', [
+            'customer_name' => 'Client en ligne',
+            'customer_email' => 'client@example.test',
+            'items' => [['product_id' => $account['product_id'], 'quantity' => 1]],
+            'idempotency_key' => $cashKey,
+        ])->assertStatus(409);
+
+        $this->assertDatabaseCount('sales', 1);
+        $this->assertDatabaseCount('online_orders', 1);
+        $this->assertDatabaseCount('terminal_payment_sessions', 1);
+        $this->assertDatabaseHas('stock_items', [
+            'product_id' => $account['product_id'],
+            'location_type' => 'vendor',
+            'location_id' => $vendor->id,
+            'quantity' => 4,
+        ]);
+    }
+
+    private function createPendingCheckoutOrder(
+        Vendor $vendor,
+        int $productId,
+        string $checkoutSessionId,
+        string $paymentIntentId,
+        ?string $idempotencyKey = null,
+    ): OnlineOrder {
+        $order = $vendor->onlineOrders()->create([
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => $idempotencyKey ?? (string) Str::uuid(),
+            'stripe_checkout_session_id' => $checkoutSessionId,
+            'stripe_payment_intent_id' => $paymentIntentId,
+            'customer_name' => 'Client Checkout',
+            'customer_email' => 'checkout@example.test',
+            'subtotal' => 3,
+            'platform_fee' => 0,
+            'total' => 3,
+            'currency' => 'eur',
+            'status' => 'pending',
+            'expires_at' => now()->addMinutes(45),
+        ]);
+
+        $order->items()->create([
+            'product_id' => $productId,
+            'label' => 'Pommes simultanées',
+            'unit' => 'kg',
+            'quantity' => 1,
+            'unit_price' => 3,
+            'cost_price' => 1,
+            'line_total' => 3,
+        ]);
+
+        return $order;
+    }
+
     public function test_cash_and_terminal_flows_reject_cross_flow_idempotency_key_reuse(): void
     {
         $account = $this->createSeller('cross-flow-idempotency@example.test', 3);
@@ -499,6 +823,42 @@ class ConcurrentSaleTest extends TestCase
                         $session = TerminalPaymentSession::query()->findOrFail($sessionId);
                         $body = $app->make(TerminalPaymentService::class)->synchronize($session);
                         $result = ['type' => 'stripe_terminal', 'status' => 200, 'body' => $body];
+                    } elseif ($action['type'] === 'stripe_checkout') {
+                        config(['services.stripe.secret' => 'sk_test_market_concurrency']);
+                        Http::fake(function ($request) {
+                            if (str_contains($request->url(), '/v1/refunds')) {
+                                return Http::response([
+                                    'id' => 're_market_concurrent_checkout_refund',
+                                    'status' => 'succeeded',
+                                ], 200);
+                            }
+
+                            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+                        });
+
+                        $checkoutObject = [
+                            'id' => $action['checkout_session_id'],
+                            'object' => 'checkout.session',
+                            'payment_status' => 'paid',
+                            'currency' => 'eur',
+                            'amount_total' => 300,
+                            'payment_intent' => $action['payment_intent_id'],
+                            'metadata' => [
+                                'market_order_id' => (string) $action['order_id'],
+                                'vendor_id' => (string) $action['vendor_id'],
+                            ],
+                        ];
+
+                        $app->make(OnlineCheckoutService::class)->handleCheckoutEvent(
+                            'checkout.session.completed',
+                            $checkoutObject,
+                        );
+                        $order = OnlineOrder::query()->findOrFail($action['order_id']);
+                        $result = [
+                            'type' => 'stripe_checkout',
+                            'status' => 200,
+                            'body' => ['status' => $order->status, 'sale_id' => $order->sale_id],
+                        ];
                     } else {
                         $request = Request::create($action['path'], 'POST', [], [], [], [
                             'HTTP_ACCEPT' => 'application/json',
