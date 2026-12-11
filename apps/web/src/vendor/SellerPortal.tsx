@@ -105,6 +105,9 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [syncing, setSyncing] = useState(false);
   const [pendingOperations, setPendingOperations] = useState<OfflineOperation[]>([]);
   const syncingRef = useRef(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const firstMobileNavItemRef = useRef<HTMLButtonElement | null>(null);
+  const mobileNavWasOpen = useRef(false);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -113,6 +116,16 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [mobileNavOpen]);
+
+  useEffect(() => {
+    if (mobileNavOpen) {
+      mobileNavWasOpen.current = true;
+      firstMobileNavItemRef.current?.focus();
+    } else if (mobileNavWasOpen.current) {
+      mobileNavWasOpen.current = false;
+      mobileMenuButtonRef.current?.focus();
+    }
   }, [mobileNavOpen]);
 
   const base = "/vendor/" + vendor.id;
@@ -679,7 +692,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
         </div>
         <nav className="seller-nav" id="seller-primary-navigation" aria-label="Navigation principale">
           <small>GESTION QUOTIDIENNE</small>
-          {nav.map((item) => <button key={item.id} type="button" className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={() => { setView(item.id); setMobileNavOpen(false); }}><item.icon size={17} /><span>{item.label}</span></button>)}
+          {nav.map((item, index) => <button key={item.id} ref={index === 0 ? firstMobileNavItemRef : undefined} type="button" className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={() => { setView(item.id); setMobileNavOpen(false); }}><item.icon size={17} /><span>{item.label}</span></button>)}
         </nav>
         <div className="seller-sidebar-bottom">
           <div className="seller-user"><span>{user.name.slice(0, 1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.email}</small></div></div>
@@ -689,7 +702,7 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
 
       <main className="seller-main">
         <header className="seller-topbar">
-          <div className="seller-topbar-crumb"><button type="button" className="seller-mobile-menu" onClick={() => setMobileNavOpen((open) => !open)} aria-label={mobileNavOpen ? "Fermer le menu" : "Ouvrir le menu"} aria-expanded={mobileNavOpen} aria-controls="seller-primary-navigation"><Menu size={19} /></button><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
+          <div className="seller-topbar-crumb"><button ref={mobileMenuButtonRef} type="button" className="seller-mobile-menu" onClick={() => setMobileNavOpen((open) => !open)} aria-label={mobileNavOpen ? "Fermer le menu" : "Ouvrir le menu"} aria-expanded={mobileNavOpen} aria-controls="seller-primary-navigation">{mobileNavOpen ? <X size={19} /> : <Menu size={19} />}</button><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
           <div className="seller-top-actions"><span className="seller-live"><i className={offline ? "offline" : pendingOperations.length ? "pending" : ""} /> {offline ? "Hors connexion" : syncing ? "Synchronisation…" : pendingOperations.length ? "En attente de synchronisation" : "Synchronisé"}</span><button className="seller-icon-button" onClick={() => { void refresh(); void syncQueue(); }} title="Actualiser et synchroniser"><RefreshCw size={17} /></button></div>
         </header>
 
