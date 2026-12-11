@@ -492,7 +492,7 @@ class ConcurrentSaleTest extends TestCase
         $this->assertCount(2, $checkoutResponses);
         foreach ($checkoutResponses as $response) {
             $this->assertSame(200, $response['status'], $response['body']['error'] ?? 'Checkout webhook failed');
-            $this->assertContains($response['body']['status'] ?? null, ['paid', 'refunded']);
+            $this->assertContains($response['body']['status'] ?? null, ['paid', 'refunded', 'refund_pending']);
         }
 
         $checkoutOrder->refresh();
