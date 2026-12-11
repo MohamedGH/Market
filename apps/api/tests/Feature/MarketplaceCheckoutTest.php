@@ -450,7 +450,7 @@ class MarketplaceCheckoutTest extends TestCase
         );
         // Requests made before the webhook are the Connect account lookup and
         // Checkout Session creation; only one additional request may refund.
-        Http::assertSentCount(3);
+        Http::assertSentCount(4);
     }
 
 
@@ -484,7 +484,11 @@ class MarketplaceCheckoutTest extends TestCase
                 ], 200);
             }
 
-            if ($request->url() === 'https://api.stripe.com/v1/refunds') {
+            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'GET') {
+                return Http::response(['data' => [], 'has_more' => false], 200);
+            }
+
+            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'POST') {
                 $refundAttempts++;
                 $refundKeys[] = $request->header('Idempotency-Key');
 
@@ -566,7 +570,7 @@ class MarketplaceCheckoutTest extends TestCase
             'market-order-refund-'.$order->id,
             'market-order-refund-'.$order->id,
         ], $refundKeys);
-        Http::assertSentCount(4);
+        Http::assertSentCount(6);
     }
 
     public function test_late_checkout_and_refund_events_do_not_regress_paid_or_actionable_states(): void
