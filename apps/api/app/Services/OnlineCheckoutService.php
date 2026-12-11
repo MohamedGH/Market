@@ -755,7 +755,11 @@ class OnlineCheckoutService
                 'limit' => 100,
             ]);
 
-            foreach (($existingRefunds['data'] ?? []) as $existingRefund) {
+            $refundItems = is_array($existingRefunds['data'] ?? null)
+                ? $existingRefunds['data']
+                : [];
+
+            foreach ($refundItems as $existingRefund) {
                 if (
                     is_array($existingRefund)
                     && (string) data_get($existingRefund, 'metadata.market_order_id') === (string) $order->id
