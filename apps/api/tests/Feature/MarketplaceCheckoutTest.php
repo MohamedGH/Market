@@ -620,7 +620,7 @@ class MarketplaceCheckoutTest extends TestCase
                 $refundKeys[] = $request->header('Idempotency-Key')[0] ?? null;
 
                 if ($refundAttempts === 1) {
-                    throw new \Illuminate\\Http\\Client\\ConnectionException('Temporary connection interruption.');
+                    throw new \Illuminate\Http\Client\ConnectionException('Temporary connection interruption.');
                 }
 
                 return Http::response([
