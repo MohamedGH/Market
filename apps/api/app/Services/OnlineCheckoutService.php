@@ -319,19 +319,19 @@ class OnlineCheckoutService
      *
      * @param array<string, mixed> $object
      */
-    public function handleCheckoutEvent(string $type, array $object): void
+    public function handleCheckoutEvent(string $type, array $object): bool
     {
         if ($type === 'refund.updated') {
             $orderId = data_get($object, 'metadata.market_order_id');
             $refundStatus = $object['status'] ?? '';
 
             if (! is_numeric($orderId) || ! in_array($refundStatus, ['succeeded', 'failed', 'pending'], true)) {
-                return;
+                return false;
             }
 
             $order = OnlineOrder::query()->find((int) $orderId);
             if (! $order) {
-                return;
+                return false;
             }
 
             $paymentIntent = $object['payment_intent'] ?? null;
@@ -344,7 +344,7 @@ class OnlineCheckoutService
                     ->findOrFail($order->id);
 
                 if (! in_array($lockedOrder->status, ['refund_pending', 'refund_required'], true)) {
-                    return;
+                    return false;
                 }
 
                 if (is_string($paymentIntent) && $paymentIntent !== '') {
@@ -352,7 +352,7 @@ class OnlineCheckoutService
                         filled($lockedOrder->stripe_payment_intent_id)
                         && ! hash_equals((string) $lockedOrder->stripe_payment_intent_id, $paymentIntent)
                     ) {
-                        return;
+                        return false;
                     }
 
                     if (! filled($lockedOrder->stripe_payment_intent_id)) {
@@ -386,17 +386,17 @@ class OnlineCheckoutService
                 // in particular it cannot undo refund_required or refunded.
             }, 3);
 
-            return;
+            return false;
         }
 
         if (! str_starts_with($type, 'checkout.session.')) {
-            return;
+            return false;
         }
 
         $sessionId = $object['id'] ?? null;
         $orderId = data_get($object, 'metadata.market_order_id');
         if (! is_string($sessionId) || ! $orderId) {
-            return;
+            return false;
         }
 
         $order = OnlineOrder::query()
@@ -405,7 +405,7 @@ class OnlineCheckoutService
             ->first();
 
         if (! $order) {
-            return;
+            return false;
         }
 
         if ($type === 'checkout.session.expired' || $type === 'checkout.session.async_payment_failed') {
@@ -416,15 +416,15 @@ class OnlineCheckoutService
                     'status' => $type === 'checkout.session.expired' ? 'expired' : 'failed',
                 ]);
 
-            return;
+            return false;
         }
 
         if (! in_array($type, ['checkout.session.completed', 'checkout.session.async_payment_succeeded'], true)) {
-            return;
+            return false;
         }
 
         if (($object['payment_status'] ?? null) !== 'paid' || $order->status === 'paid') {
-            return;
+            return false;
         }
 
         $paymentIntent = $object['payment_intent'] ?? null;
@@ -452,12 +452,15 @@ class OnlineCheckoutService
         if ($receivedAmount !== $expectedAmount || $currency !== 'eur' || $metadataVendorId !== (int) $order->vendor_id) {
             if ($this->claimRefundForOrder($order, $paymentIntent)) {
                 $this->submitClaimedRefund($order, $paymentIntent);
+
+                return false;
             }
 
-            return;
+            return $this->refundClaimIsBeingProcessed($order, $paymentIntent);
         }
 
-        $refundClaimed = DB::transaction(function () use ($order, $paymentIntent): bool {
+        $refundWasBusy = false;
+        $refundClaimed = DB::transaction(function () use ($order, $paymentIntent, &$refundWasBusy): bool {
             // Keep the same lock order as cash sales and stock operations:
             // seller first, then order, then stock.
             Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
@@ -476,6 +479,8 @@ class OnlineCheckoutService
             // so this recovery cannot create a second refund.
             if ($lockedOrder->status === 'refund_pending') {
                 if (! $this->isRefundClaimStale($lockedOrder)) {
+                    $refundWasBusy = true;
+
                     return false;
                 }
 
@@ -596,9 +601,18 @@ class OnlineCheckoutService
             return false;
         }, 3);
 
+        if ($refundWasBusy) {
+            // Another worker owns the active refund request. Do not acknowledge
+            // this webhook yet: a 5xx lets Stripe retry if that worker crashes
+            // before recording the Stripe response.
+            return true;
+        }
+
         if ($refundClaimed) {
             $this->submitClaimedRefund($order, $paymentIntent);
         }
+
+        return false;
     }
 
     /**
@@ -726,6 +740,17 @@ class OnlineCheckoutService
 
             return true;
         }, 3);
+    }
+
+    private function refundClaimIsBeingProcessed(OnlineOrder $order, string $paymentIntent): bool
+    {
+        $current = $order->fresh();
+
+        return $current !== null
+            && $current->status === 'refund_pending'
+            && ! $this->isRefundClaimStale($current)
+            && filled($current->stripe_payment_intent_id)
+            && hash_equals((string) $current->stripe_payment_intent_id, $paymentIntent);
     }
 
     private function isRefundClaimStale(OnlineOrder $order): bool
