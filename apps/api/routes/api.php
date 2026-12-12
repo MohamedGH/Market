@@ -52,6 +52,9 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
     Route::prefix('vendor/{vendor}')->group(function (): void {
         Route::get('/online-orders', [MarketplaceController::class, 'vendorOrders']);
+        Route::post('/online-orders/{order}/acknowledge', [MarketplaceController::class, 'acknowledgeOrderIssue']);
+        Route::get('/online-order-events', [MarketplaceController::class, 'vendorOrderEvents']);
+        Route::post('/online-order-events/{event}/read', [MarketplaceController::class, 'markVendorOrderEventRead']);
         Route::get('/payments/stripe/status', [StripeConnectController::class, 'status']);
         Route::post('/payments/stripe/onboarding', [StripeConnectController::class, 'onboarding']);
         Route::post('/payments/terminal/location', [StripeConnectController::class, 'createLocation']);

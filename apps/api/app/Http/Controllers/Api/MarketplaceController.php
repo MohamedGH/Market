@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Models\OnlineOrder;
+use App\Models\OnlineOrderEvent;
 use App\Models\OnlineOrderItem;
 use App\Models\Product;
 use App\Models\Vendor;
@@ -77,11 +79,14 @@ class MarketplaceController extends VendorController
         $this->authorizeVendor($request, $vendor);
 
         $orders = $vendor->onlineOrders()
-            ->with('items')
+            ->with([
+                'items',
+                'events' => fn ($query) => $query->orderByDesc('id')->limit(20),
+            ])
             ->latest()
             ->limit(100)
             ->get()
-            ->map(fn ($order): array => [
+            ->map(fn (OnlineOrder $order): array => [
                 'id' => $order->id,
                 'reference' => $order->public_reference,
                 'status' => $order->status,
@@ -91,6 +96,11 @@ class MarketplaceController extends VendorController
                 'currency' => $order->currency,
                 'created_at' => $order->created_at?->toISOString(),
                 'paid_at' => $order->paid_at?->toISOString(),
+                'expires_at' => $order->expires_at?->toISOString(),
+                'needs_attention' => $this->orderNeedsAttention($order),
+                'attention_reason' => $this->orderAttentionReason($order),
+                'issue_acknowledged_at' => $order->issue_acknowledged_at?->toISOString(),
+                'issue_acknowledgement_note' => $order->issue_acknowledgement_note,
                 'items' => $order->items->map(fn ($item): array => [
                     'label' => $item->label,
                     'unit' => $item->unit,
@@ -98,9 +108,141 @@ class MarketplaceController extends VendorController
                     'unit_price' => (float) $item->unit_price,
                     'line_total' => (float) $item->line_total,
                 ])->values(),
+                'events' => $order->events->map(fn (OnlineOrderEvent $event): array => $this->presentOrderEvent($event))->values(),
             ]);
 
         return response()->json(['data' => $orders]);
+    }
+
+    public function vendorOrderEvents(Request $request, Vendor $vendor): JsonResponse
+    {
+        $this->authorizeVendor($request, $vendor);
+
+        $events = OnlineOrderEvent::query()
+            ->where('vendor_id', $vendor->id)
+            ->with('order:id,public_reference,status')
+            ->orderByDesc('id')
+            ->limit(30)
+            ->get();
+
+        return response()->json([
+            'data' => $events->map(fn (OnlineOrderEvent $event): array => $this->presentOrderEvent($event) + [
+                'order_reference' => $event->order?->public_reference,
+                'order_status' => $event->order?->status,
+            ])->values(),
+            'unread_count' => OnlineOrderEvent::query()
+                ->where('vendor_id', $vendor->id)
+                ->whereNull('read_at')
+                ->count(),
+        ]);
+    }
+
+    public function markVendorOrderEventRead(Request $request, Vendor $vendor, int $event): JsonResponse
+    {
+        $this->authorizeVendor($request, $vendor);
+
+        $notification = OnlineOrderEvent::query()
+            ->where('vendor_id', $vendor->id)
+            ->findOrFail($event);
+
+        if (! $notification->read_at) {
+            $notification->update(['read_at' => now()]);
+        }
+
+        return response()->json(['data' => $this->presentOrderEvent($notification->fresh())]);
+    }
+
+    public function acknowledgeOrderIssue(Request $request, Vendor $vendor, OnlineOrder $order): JsonResponse
+    {
+        $this->authorizeVendor($request, $vendor);
+        $data = $request->validate([
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        DB::transaction(function () use ($request, $vendor, $order, $data): void {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+            $lockedOrder = $vendor->onlineOrders()->lockForUpdate()->findOrFail($order->id);
+            $needsAttention = in_array($lockedOrder->status, [
+                'refund_pending', 'refund_required', 'failed', 'expired',
+            ], true) || (
+                $lockedOrder->status === 'pending'
+                && $lockedOrder->expires_at
+                && $lockedOrder->expires_at->isPast()
+            );
+
+            abort_unless($needsAttention, 422, 'Cette commande ne présente aucun problème nécessitant une prise en charge.');
+
+            $note = filled($data['note'] ?? null) ? trim($data['note']) : null;
+            $lockedOrder->update([
+                'issue_acknowledged_at' => now(),
+                'issue_acknowledgement_note' => $note,
+                'issue_acknowledged_by' => $request->user()->id,
+            ]);
+
+            OnlineOrderEvent::query()->create([
+                'online_order_id' => $lockedOrder->id,
+                'vendor_id' => $vendor->id,
+                'event_type' => 'issue.acknowledged',
+                'from_status' => $lockedOrder->status,
+                'to_status' => $lockedOrder->status,
+                'title' => 'Problème pris en charge',
+                'description' => $note ?? 'Le vendeur a confirmé la prise en charge de cette commande.',
+                'severity' => 'info',
+                'metadata' => ['actor' => 'vendor'],
+            ]);
+        }, 3);
+
+        $acknowledged = $vendor->onlineOrders()->findOrFail($order->id);
+
+        return response()->json([
+            'data' => [
+                'id' => $acknowledged->id,
+                'status' => $acknowledged->status,
+                'issue_acknowledged_at' => $acknowledged->issue_acknowledged_at?->toISOString(),
+                'issue_acknowledgement_note' => $acknowledged->issue_acknowledgement_note,
+            ],
+            'message' => 'La prise en charge est enregistrée. Le statut du paiement n’a pas été modifié.',
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function presentOrderEvent(OnlineOrderEvent $event): array
+    {
+        return [
+            'id' => $event->id,
+            'online_order_id' => $event->online_order_id,
+            'event_type' => $event->event_type,
+            'from_status' => $event->from_status,
+            'to_status' => $event->to_status,
+            'title' => $event->title,
+            'description' => $event->description,
+            'severity' => $event->severity,
+            'metadata' => $event->metadata ?? [],
+            'read_at' => $event->read_at?->toISOString(),
+            'created_at' => $event->created_at?->toISOString(),
+        ];
+    }
+
+    private function orderNeedsAttention(OnlineOrder $order): bool
+    {
+        return in_array($order->status, ['refund_pending', 'refund_required', 'failed', 'expired'], true)
+            || ($order->status === 'pending' && $order->expires_at?->isPast() === true);
+    }
+
+    private function orderAttentionReason(OnlineOrder $order): ?string
+    {
+        return match ($order->status) {
+            'refund_required' => 'Le remboursement doit être vérifié manuellement dans Stripe.',
+            'refund_pending' => 'Le remboursement est toujours en cours de confirmation.',
+            'failed' => 'Le paiement en ligne a échoué.',
+            'expired' => 'La session de paiement a expiré.',
+            'pending' => $order->expires_at?->isPast()
+                ? 'Le délai de paiement est dépassé ; vérifiez la session Stripe.'
+                : null,
+            default => null,
+        };
     }
 
     public function checkout(Request $request, Vendor $vendor, OnlineCheckoutService $checkout): JsonResponse

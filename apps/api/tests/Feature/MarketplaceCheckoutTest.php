@@ -48,6 +48,7 @@ class MarketplaceCheckoutTest extends TestCase
         return [
             'vendor_id' => $vendorId,
             'product_id' => $product['id'],
+            'token' => $registration->json('token'),
         ];
     }
 
@@ -977,6 +978,106 @@ class MarketplaceCheckoutTest extends TestCase
             'id' => $order->id,
             'status' => 'refund_pending',
         ]);
+    }
+
+
+    public function test_vendor_order_timeline_and_notification_read_state_are_persisted(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_order_timeline');
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+                'customer_name' => 'Client Chronologie',
+                'customer_email' => 'timeline@example.test',
+                'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+                'idempotency_key' => (string) Str::uuid(),
+            ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+
+        $feed = $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->getJson('/api/vendor/'.$seller['vendor_id'].'/online-order-events')
+            ->assertOk()
+            ->assertJsonPath('unread_count', 2)
+            ->assertJsonPath('data.0.event_type', 'checkout.session_created');
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->getJson('/api/vendor/'.$seller['vendor_id'].'/online-orders')
+            ->assertOk()
+            ->assertJsonPath('data.0.status', 'pending')
+            ->assertJsonPath('data.0.events.0.event_type', 'checkout.session_created')
+            ->assertJsonPath('data.0.events.1.event_type', 'order.created');
+
+        $eventId = $feed->json('data.0.id');
+        $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->postJson('/api/vendor/'.$seller['vendor_id'].'/online-order-events/'.$eventId.'/read')
+            ->assertOk();
+
+        $this->assertDatabaseHas('online_order_events', [
+            'id' => $eventId,
+            'online_order_id' => $order->id,
+        ]);
+        $this->assertNotNull(\App\Models\OnlineOrderEvent::query()->findOrFail($eventId)->read_at);
+        $this->assertDatabaseHas('online_orders', ['id' => $order->id, 'status' => 'pending']);
+    }
+
+    public function test_vendor_can_acknowledge_an_order_problem_without_overriding_payment_status(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_order_issue_ack');
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+                'customer_name' => 'Client Incident',
+                'customer_email' => 'incident@example.test',
+                'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+                'idempotency_key' => (string) Str::uuid(),
+            ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        $order->update(['status' => 'refund_required']);
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$seller['token']])
+            ->postJson('/api/vendor/'.$seller['vendor_id'].'/online-orders/'.$order->id.'/acknowledge', [
+                'note' => 'Dossier vérifié, suivi en cours auprès de Stripe.',
+            ])
+            ->assertOk()
+            ->assertJsonPath('message', 'La prise en charge est enregistrée. Le statut du paiement n’a pas été modifié.');
+
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refund_required',
+            'issue_acknowledgement_note' => 'Dossier vérifié, suivi en cours auprès de Stripe.',
+        ]);
+        $this->assertDatabaseHas('online_order_events', [
+            'online_order_id' => $order->id,
+            'event_type' => 'issue.acknowledged',
+            'severity' => 'info',
+        ]);
+    }
+
+    public function test_vendor_cannot_read_another_vendors_order_notifications(): void
+    {
+        $firstSeller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout('cs_test_notification_owner');
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$firstSeller['token']])
+            ->postJson('/api/marketplace/vendors/'.$firstSeller['vendor_id'].'/checkout', [
+                'customer_name' => 'Client Privé',
+                'customer_email' => 'private@example.test',
+                'items' => [['product_id' => $firstSeller['product_id'], 'quantity' => 1]],
+                'idempotency_key' => (string) Str::uuid(),
+            ])->assertCreated();
+
+        $event = \App\Models\OnlineOrderEvent::query()->firstOrFail();
+        $secondSeller = $this->publishedSellerProduct();
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$secondSeller['token']])
+            ->postJson('/api/vendor/'.$secondSeller['vendor_id'].'/online-order-events/'.$event->id.'/read')
+            ->assertNotFound();
+
+        $this->assertNull($event->fresh()->read_at);
     }
 
     private function createStaleRefundOrder(array $seller, string $paymentIntent): OnlineOrder

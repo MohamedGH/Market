@@ -13,6 +13,7 @@ class OnlineOrder extends Model
         'stripe_checkout_session_id', 'stripe_payment_intent_id',
         'customer_name', 'customer_email', 'subtotal', 'platform_fee',
         'total', 'currency', 'status', 'expires_at', 'paid_at',
+        'issue_acknowledged_at', 'issue_acknowledgement_note', 'issue_acknowledged_by',
     ];
 
     protected function casts(): array
@@ -23,6 +24,7 @@ class OnlineOrder extends Model
             'total' => 'decimal:2',
             'expires_at' => 'datetime',
             'paid_at' => 'datetime',
+            'issue_acknowledged_at' => 'datetime',
         ];
     }
 
@@ -39,5 +41,10 @@ class OnlineOrder extends Model
     public function items(): HasMany
     {
         return $this->hasMany(OnlineOrderItem::class);
+    }
+
+    public function events(): HasMany
+    {
+        return $this->hasMany(OnlineOrderEvent::class, 'online_order_id');
     }
 }

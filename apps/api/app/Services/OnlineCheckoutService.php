@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\OnlineOrder;
+use App\Models\OnlineOrderEvent;
 use App\Models\OnlineOrderItem;
 use App\Models\Product;
 use App\Models\Sale;
@@ -182,6 +183,14 @@ class OnlineCheckoutService
                     'unit' => $line['unit'],
                 ]);
             }
+
+            $this->recordOrderEvent(
+                $order,
+                'order.created',
+                'Nouvelle commande en ligne',
+                'Une commande a été créée et attend la confirmation du paiement Stripe.',
+                'info',
+            );
 
             return $order->load(['items', 'vendor']);
         }, 3);
@@ -370,16 +379,31 @@ class OnlineCheckoutService
                         || (int) $object['amount'] === $expectedAmount;
                     $currencyMatches = ! isset($object['currency'])
                         || strtolower((string) $object['currency']) === strtolower((string) $lockedOrder->currency);
+                    $nextStatus = $amountMatches && $currencyMatches ? 'refunded' : 'refund_required';
 
-                    $lockedOrder->update([
-                        'status' => $amountMatches && $currencyMatches ? 'refunded' : 'refund_required',
-                        'stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id,
-                    ]);
+                    $this->transitionOrder(
+                        $lockedOrder,
+                        $nextStatus,
+                        $nextStatus === 'refunded' ? 'refund.succeeded' : 'refund.review_required',
+                        $nextStatus === 'refunded' ? 'Remboursement confirmé' : 'Remboursement à vérifier',
+                        $nextStatus === 'refunded'
+                            ? 'Stripe a confirmé le remboursement intégral de cette commande.'
+                            : 'Le remboursement reçu ne correspond pas au montant ou à la devise attendus.',
+                        $nextStatus === 'refunded' ? 'success' : 'critical',
+                        ['stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id],
+                        ['refund_id' => $object['id'] ?? null],
+                    );
                 } elseif ($refundStatus === 'failed' && $lockedOrder->status === 'refund_pending') {
-                    $lockedOrder->update([
-                        'status' => 'refund_required',
-                        'stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id,
-                    ]);
+                    $this->transitionOrder(
+                        $lockedOrder,
+                        'refund_required',
+                        'refund.failed',
+                        'Échec du remboursement',
+                        'Stripe a signalé un échec du remboursement. Une vérification manuelle est nécessaire.',
+                        'critical',
+                        ['stripe_payment_intent_id' => $lockedOrder->stripe_payment_intent_id],
+                        ['refund_id' => $object['id'] ?? null],
+                    );
                 } elseif (is_string($paymentIntent) && $paymentIntent !== '') {
                     $lockedOrder->save();
                 }
@@ -410,12 +434,26 @@ class OnlineCheckoutService
         }
 
         if ($type === 'checkout.session.expired' || $type === 'checkout.session.async_payment_failed') {
-            OnlineOrder::query()
-                ->whereKey($order->id)
-                ->where('status', 'pending')
-                ->update([
-                    'status' => $type === 'checkout.session.expired' ? 'expired' : 'failed',
-                ]);
+            DB::transaction(function () use ($order, $type): void {
+                Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
+                $lockedOrder = OnlineOrder::query()->lockForUpdate()->findOrFail($order->id);
+
+                if ($lockedOrder->status !== 'pending') {
+                    return;
+                }
+
+                $nextStatus = $type === 'checkout.session.expired' ? 'expired' : 'failed';
+                $this->transitionOrder(
+                    $lockedOrder,
+                    $nextStatus,
+                    $nextStatus === 'expired' ? 'checkout.expired' : 'payment.failed',
+                    $nextStatus === 'expired' ? 'Session de paiement expirée' : 'Paiement en ligne échoué',
+                    $nextStatus === 'expired'
+                        ? 'Le client n’a pas finalisé le paiement avant la date limite.'
+                        : 'Stripe a signalé un échec du paiement asynchrone.',
+                    'warning',
+                );
+            }, 3);
 
             return false;
         }
@@ -441,10 +479,18 @@ class OnlineCheckoutService
         if (! is_string($paymentIntent) || $paymentIntent === '') {
             DB::transaction(function () use ($order): void {
                 Vendor::query()->whereKey($order->vendor_id)->lockForUpdate()->firstOrFail();
-                OnlineOrder::query()
-                    ->whereKey($order->id)
-                    ->whereNotIn('status', ['paid', 'refunded', 'refund_pending'])
-                    ->update(['status' => 'refund_required']);
+                $lockedOrder = OnlineOrder::query()->lockForUpdate()->findOrFail($order->id);
+
+                if (! in_array($lockedOrder->status, ['paid', 'refunded', 'refund_pending'], true)) {
+                    $this->transitionOrder(
+                        $lockedOrder,
+                        'refund_required',
+                        'refund.review_required',
+                        'Remboursement à vérifier',
+                        'Le paiement a été confirmé sans PaymentIntent exploitable. Une vérification manuelle est nécessaire.',
+                        'critical',
+                    );
+                }
             }, 3);
 
             throw new RuntimeException('Le paiement Stripe ne contient aucun PaymentIntent. Le remboursement ne peut pas être soumis automatiquement.');
@@ -485,10 +531,23 @@ class OnlineCheckoutService
                     return false;
                 }
 
-                $lockedOrder->update([
-                    'stripe_payment_intent_id' => $paymentIntent,
-                    'status' => 'refund_pending',
-                ]);
+                $this->transitionOrder(
+                    $lockedOrder,
+                    'refund_pending',
+                    'refund.started',
+                    'Remboursement lancé',
+                    'Le paiement ne peut pas être finalisé automatiquement ; Stripe est sollicité pour rembourser le client.',
+                    'warning',
+                    ['stripe_payment_intent_id' => $paymentIntent],
+                );
+                $this->recordOrderEvent(
+                    $lockedOrder,
+                    'refund.recovery_started',
+                    'Reprise du remboursement',
+                    'Une reprise contrôlée du remboursement en attente a été lancée.',
+                    'warning',
+                    'refund_pending',
+                );
 
                 return true;
             }
@@ -497,10 +556,15 @@ class OnlineCheckoutService
             // repeated paid Checkout event can reclaim that actionable state,
             // but only one worker can move it to refund_pending.
             if ($lockedOrder->status === 'refund_required') {
-                $lockedOrder->update([
-                    'stripe_payment_intent_id' => $paymentIntent,
-                    'status' => 'refund_pending',
-                ]);
+                $this->transitionOrder(
+                    $lockedOrder,
+                    'refund_pending',
+                    'refund.started',
+                    'Remboursement lancé',
+                    'Le paiement ne peut pas être finalisé automatiquement ; Stripe est sollicité pour rembourser le client.',
+                    'warning',
+                    ['stripe_payment_intent_id' => $paymentIntent],
+                );
 
                 return true;
             }
@@ -511,10 +575,15 @@ class OnlineCheckoutService
 
             $productIds = $lockedOrder->items->pluck('product_id')->filter()->map(fn ($id): int => (int) $id)->all();
             if (count($productIds) !== $lockedOrder->items->count()) {
-                $lockedOrder->update([
-                    'stripe_payment_intent_id' => $paymentIntent,
-                    'status' => 'refund_pending',
-                ]);
+                $this->transitionOrder(
+                    $lockedOrder,
+                    'refund_pending',
+                    'refund.started',
+                    'Remboursement lancé',
+                    'Le paiement ne peut pas être finalisé automatiquement ; Stripe est sollicité pour rembourser le client.',
+                    'warning',
+                    ['stripe_payment_intent_id' => $paymentIntent],
+                );
 
                 return true;
             }
@@ -546,10 +615,15 @@ class OnlineCheckoutService
                 // Claim the refund before leaving the row lock. Duplicate or
                 // concurrent Checkout webhooks now observe refund_pending and
                 // cannot issue another Stripe request.
-                $lockedOrder->update([
-                    'stripe_payment_intent_id' => $paymentIntent,
-                    'status' => 'refund_pending',
-                ]);
+                $this->transitionOrder(
+                    $lockedOrder,
+                    'refund_pending',
+                    'refund.started',
+                    'Remboursement lancé',
+                    'Le paiement ne peut pas être finalisé automatiquement ; Stripe est sollicité pour rembourser le client.',
+                    'warning',
+                    ['stripe_payment_intent_id' => $paymentIntent],
+                );
 
                 return true;
             }
@@ -592,12 +666,19 @@ class OnlineCheckoutService
                 ]);
             }
 
-            $lockedOrder->update([
-                'sale_id' => $sale->id,
-                'stripe_payment_intent_id' => $paymentIntent,
-                'status' => 'paid',
-                'paid_at' => now(),
-            ]);
+            $this->transitionOrder(
+                $lockedOrder,
+                'paid',
+                'payment.confirmed',
+                'Paiement confirmé',
+                'Le paiement Stripe est confirmé, la vente est enregistrée et le stock a été débité.',
+                'success',
+                [
+                    'sale_id' => $sale->id,
+                    'stripe_payment_intent_id' => $paymentIntent,
+                    'paid_at' => now(),
+                ],
+            );
 
             return false;
         }, 3);
@@ -743,6 +824,13 @@ class OnlineCheckoutService
                 ? now()->setTimestamp((int) $session['expires_at'])
                 : $order->expires_at,
         ]);
+        $this->recordOrderEvent(
+            $order,
+            'checkout.session_created',
+            'Lien de paiement créé',
+            'Une session de paiement Stripe a été créée pour cette commande.',
+            'info',
+        );
 
         return $this->checkoutResponse($order->fresh(), $session['url'], false);
     }
@@ -801,10 +889,26 @@ class OnlineCheckoutService
             // Persist the PaymentIntent and claim the refund atomically before
             // making the external request. Only the worker that changes the
             // state can submit the refund.
-            $lockedOrder->update([
-                'stripe_payment_intent_id' => $paymentIntent,
-                'status' => 'refund_pending',
-            ]);
+            $wasPending = $lockedOrder->status === 'refund_pending';
+            $this->transitionOrder(
+                $lockedOrder,
+                'refund_pending',
+                'refund.started',
+                'Remboursement lancé',
+                'Le paiement ne peut pas être finalisé automatiquement ; Stripe est sollicité pour rembourser le client.',
+                'warning',
+                ['stripe_payment_intent_id' => $paymentIntent],
+            );
+            if ($wasPending) {
+                $this->recordOrderEvent(
+                    $lockedOrder,
+                    'refund.recovery_started',
+                    'Reprise du remboursement',
+                    'Une reprise contrôlée du remboursement en attente a été lancée.',
+                    'warning',
+                    'refund_pending',
+                );
+            }
 
             return true;
         }, 3);
@@ -931,8 +1035,82 @@ class OnlineCheckoutService
                 default => 'refund_pending',
             };
 
-            $lockedOrder->update(['status' => $nextStatus]);
+            $this->transitionOrder(
+                $lockedOrder,
+                $nextStatus,
+                $nextStatus === 'refunded' ? 'refund.succeeded' : ($nextStatus === 'refund_required' ? 'refund.failed' : 'refund.pending'),
+                $nextStatus === 'refunded' ? 'Remboursement confirmé' : ($nextStatus === 'refund_required' ? 'Échec du remboursement' : 'Remboursement toujours en cours'),
+                $nextStatus === 'refunded'
+                    ? 'Stripe a confirmé le remboursement intégral de cette commande.'
+                    : ($nextStatus === 'refund_required'
+                        ? 'Le remboursement Stripe a échoué ou ne correspond pas à la commande. Une vérification manuelle est nécessaire.'
+                        : 'Stripe n’a pas encore confirmé le remboursement.'),
+                $nextStatus === 'refunded' ? 'success' : ($nextStatus === 'refund_required' ? 'critical' : 'warning'),
+                [],
+                ['refund_id' => $refund['id'] ?? null],
+            );
         }, 3);
+    }
+
+    private function transitionOrder(
+        OnlineOrder $order,
+        string $nextStatus,
+        string $eventType,
+        string $title,
+        string $description,
+        string $severity = 'info',
+        array $attributes = [],
+        array $metadata = [],
+    ): void {
+        $previousStatus = (string) $order->status;
+        $changed = $previousStatus !== $nextStatus;
+
+        if ($changed) {
+            $attributes = array_merge($attributes, [
+                'status' => $nextStatus,
+                'issue_acknowledged_at' => null,
+                'issue_acknowledgement_note' => null,
+                'issue_acknowledged_by' => null,
+            ]);
+        }
+
+        if ($attributes !== []) {
+            $order->update($attributes);
+        }
+
+        if ($changed) {
+            $this->recordOrderEvent(
+                $order,
+                $eventType,
+                $title,
+                $description,
+                $severity,
+                $previousStatus,
+                $metadata,
+            );
+        }
+    }
+
+    private function recordOrderEvent(
+        OnlineOrder $order,
+        string $eventType,
+        string $title,
+        string $description,
+        string $severity = 'info',
+        ?string $fromStatus = null,
+        array $metadata = [],
+    ): void {
+        OnlineOrderEvent::query()->create([
+            'online_order_id' => $order->id,
+            'vendor_id' => $order->vendor_id,
+            'event_type' => $eventType,
+            'from_status' => $fromStatus,
+            'to_status' => $order->status,
+            'title' => $title,
+            'description' => $description,
+            'severity' => $severity,
+            'metadata' => $metadata,
+        ]);
     }
 
     /**
