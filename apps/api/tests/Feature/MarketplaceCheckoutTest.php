@@ -380,6 +380,7 @@ class MarketplaceCheckoutTest extends TestCase
                 'status' => 'open',
                 'expires_at' => now()->addMinutes(45)->timestamp,
             ], 200),
+            'https://api.stripe.com/v1/refunds*' => Http::response(['data' => [], 'has_more' => false], 200),
             'https://api.stripe.com/v1/refunds' => Http::response([
                 'id' => 're_test_market_refund',
                 'status' => 'succeeded',
@@ -483,7 +484,7 @@ class MarketplaceCheckoutTest extends TestCase
                 ], 200);
             }
 
-            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'GET') {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'GET') {
                 return Http::response([
                     'data' => [[
                         'id' => 're_test_existing_market_refund',
@@ -497,7 +498,7 @@ class MarketplaceCheckoutTest extends TestCase
                 ], 200);
             }
 
-            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'POST') {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'POST') {
                 $refundPosts++;
 
                 return Http::response([
@@ -597,11 +598,11 @@ class MarketplaceCheckoutTest extends TestCase
                 ], 200);
             }
 
-            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'GET') {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'GET') {
                 return Http::response(['data' => [], 'has_more' => false], 200);
             }
 
-            if ($request->url() === 'https://api.stripe.com/v1/refunds' && $request->method() === 'POST') {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'POST') {
                 $refundAttempts++;
                 $refundKeys[] = $request->header('Idempotency-Key');
 
