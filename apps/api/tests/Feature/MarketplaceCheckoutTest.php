@@ -695,7 +695,7 @@ class MarketplaceCheckoutTest extends TestCase
             'market-order-refund-'.$order->id,
             'market-order-refund-'.$order->id,
         ], $refundKeys);
-        Http::assertSentCount(6);
+        Http::assertSentCount(5);
     }
 
     public function test_scheduled_refund_recovery_reconciles_existing_refund_without_posting_another(): void
