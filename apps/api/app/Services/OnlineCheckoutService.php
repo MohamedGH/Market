@@ -344,7 +344,7 @@ class OnlineCheckoutService
                     ->findOrFail($order->id);
 
                 if (! in_array($lockedOrder->status, ['refund_pending', 'refund_required'], true)) {
-                    return false;
+                    return;
                 }
 
                 if (is_string($paymentIntent) && $paymentIntent !== '') {
@@ -352,7 +352,7 @@ class OnlineCheckoutService
                         filled($lockedOrder->stripe_payment_intent_id)
                         && ! hash_equals((string) $lockedOrder->stripe_payment_intent_id, $paymentIntent)
                     ) {
-                        return false;
+                        return;
                     }
 
                     if (! filled($lockedOrder->stripe_payment_intent_id)) {
