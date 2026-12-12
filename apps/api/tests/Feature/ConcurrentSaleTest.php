@@ -888,7 +888,7 @@ class ConcurrentSaleTest extends TestCase
                                 if (is_string($refundLogPath) && $refundLogPath !== '') {
                                     file_put_contents(
                                         $refundLogPath,
-                                        (string) $request->header('Idempotency-Key')."\n",
+                                        (string) ($request->header('Idempotency-Key')[0] ?? '')."\n",
                                         FILE_APPEND | LOCK_EX,
                                     );
                                 }
