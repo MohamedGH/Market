@@ -1071,10 +1071,18 @@ class MarketplaceCheckoutTest extends TestCase
             ])->assertCreated();
 
         $event = \App\Models\OnlineOrderEvent::query()->firstOrFail();
-        $secondSeller = $this->publishedSellerProduct('second');
+        $secondRegistration = $this->postJson('/api/auth/register', [
+            'name' => 'Autre Vendeur',
+            'email' => 'another-seller@example.test',
+            'password' => 'market-connect-strong-password',
+            'password_confirmation' => 'market-connect-strong-password',
+            'business_name' => 'Autre Commerce',
+            'city' => 'Lille',
+        ])->assertCreated();
+        $secondVendorId = $secondRegistration->json('vendors.0.id');
 
-        $this->withHeaders(['Authorization' => 'Bearer '.$secondSeller['token']])
-            ->postJson('/api/vendor/'.$secondSeller['vendor_id'].'/online-order-events/'.$event->id.'/read')
+        $this->withHeaders(['Authorization' => 'Bearer '.$secondRegistration->json('token')])
+            ->postJson('/api/vendor/'.$secondVendorId.'/online-order-events/'.$event->id.'/read')
             ->assertNotFound();
 
         $this->assertNull($event->fresh()->read_at);
