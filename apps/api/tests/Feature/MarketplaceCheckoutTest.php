@@ -6,6 +6,7 @@ use App\Models\OnlineOrder;
 use App\Models\User;
 use App\Models\Vendor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -619,9 +620,7 @@ class MarketplaceCheckoutTest extends TestCase
                 $refundKeys[] = $request->header('Idempotency-Key')[0] ?? null;
 
                 if ($refundAttempts === 1) {
-                    return Http::response([
-                        'error' => ['message' => 'Temporary Stripe API failure'],
-                    ], 500);
+                    throw new \\Illuminate\\Http\\Client\\ConnectionException('Temporary connection interruption.');
                 }
 
                 return Http::response([
@@ -682,8 +681,8 @@ class MarketplaceCheckoutTest extends TestCase
             'stripe_payment_intent_id' => 'pi_market_checkout_refund_retry',
         ]);
 
-        // The retry reuses Stripe's stable idempotency key. A late failed
-        // response must never reset a refund that the webhook already confirmed.
+        // A transport interruption is ambiguous: before retrying, the
+        // service checks Stripe's refund list, then safely reuses the same key.
         $this->call('POST', '/api/webhooks/stripe', [], [], [], $headers, $payload)
             ->assertOk();
         $this->assertDatabaseHas('online_orders', [
@@ -697,6 +696,136 @@ class MarketplaceCheckoutTest extends TestCase
             'market-order-refund-'.$order->id,
         ], $refundKeys);
         Http::assertSentCount(6);
+    }
+
+    public function test_scheduled_refund_recovery_reconciles_existing_refund_without_posting_another(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+        $paymentIntent = 'pi_market_scheduler_existing';
+        $order = $this->createStaleRefundOrder($seller, $paymentIntent);
+        $refundPosts = 0;
+
+        Http::fake(function ($request) use ($order, $paymentIntent, &$refundPosts) {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'GET') {
+                return Http::response([
+                    'data' => [[
+                        'id' => 're_market_scheduler_existing',
+                        'status' => 'succeeded',
+                        'payment_intent' => $paymentIntent,
+                        'amount' => 900,
+                        'currency' => 'eur',
+                        'metadata' => ['market_order_id' => (string) $order->id],
+                    ]],
+                    'has_more' => false,
+                ], 200);
+            }
+
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'POST') {
+                $refundPosts++;
+
+                return Http::response(['error' => ['message' => 'Duplicate refund must not be sent']], 500);
+            }
+
+            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+        });
+
+        $exitCode = Artisan::call('marche:checkout-refunds:recover', ['--limit' => 50]);
+
+        $this->assertSame(0, $exitCode);
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refunded',
+            'stripe_payment_intent_id' => $paymentIntent,
+        ]);
+        $this->assertSame(0, $refundPosts);
+        Http::assertSentCount(1);
+        $this->assertStringContainsString('1', Artisan::output());
+    }
+
+    public function test_scheduled_refund_recovery_submits_one_refund_for_an_abandoned_claim(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+        $paymentIntent = 'pi_market_scheduler_new';
+        $order = $this->createStaleRefundOrder($seller, $paymentIntent);
+        $refundPosts = 0;
+
+        Http::fake(function ($request) use ($paymentIntent, &$refundPosts) {
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'GET') {
+                return Http::response(['data' => [], 'has_more' => false], 200);
+            }
+
+            if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'POST') {
+                $refundPosts++;
+
+                return Http::response([
+                    'id' => 're_market_scheduler_new',
+                    'status' => 'succeeded',
+                    'payment_intent' => $paymentIntent,
+                    'amount' => 900,
+                    'currency' => 'eur',
+                ], 200);
+            }
+
+            return Http::response(['error' => ['message' => 'Unexpected Stripe request']], 500);
+        });
+
+        $exitCode = Artisan::call('marche:checkout-refunds:recover', ['--limit' => 50]);
+
+        $this->assertSame(0, $exitCode);
+        $this->assertDatabaseHas('online_orders', [
+            'id' => $order->id,
+            'status' => 'refunded',
+            'stripe_payment_intent_id' => $paymentIntent,
+        ]);
+        $this->assertSame(1, $refundPosts);
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request): bool =>
+            str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds')
+            && $request->method() === 'POST'
+            && ($request->header('Idempotency-Key')[0] ?? null) === 'market-order-refund-'.$order->id
+        );
+    }
+
+    public function test_scheduled_refund_recovery_skips_recent_and_manual_review_orders(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $vendor = Vendor::query()->findOrFail($seller['vendor_id']);
+        $recent = $vendor->onlineOrders()->create([
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_payment_intent_id' => 'pi_market_scheduler_recent',
+            'customer_name' => 'Client récent',
+            'customer_email' => 'recent@example.test',
+            'subtotal' => 9,
+            'platform_fee' => 0,
+            'total' => 9,
+            'currency' => 'eur',
+            'status' => 'refund_pending',
+            'expires_at' => now()->addMinutes(10),
+        ]);
+        $manual = $vendor->onlineOrders()->create([
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_payment_intent_id' => 'pi_market_scheduler_manual',
+            'customer_name' => 'Client contrôle',
+            'customer_email' => 'manual@example.test',
+            'subtotal' => 9,
+            'platform_fee' => 0,
+            'total' => 9,
+            'currency' => 'eur',
+            'status' => 'refund_required',
+            'expires_at' => now()->addMinutes(10),
+        ]);
+        config(['services.stripe.secret' => 'sk_test_market_connect']);
+        Http::preventStrayRequests();
+
+        $exitCode = Artisan::call('marche:checkout-refunds:recover', ['--limit' => 50]);
+
+        $this->assertSame(0, $exitCode);
+        $this->assertDatabaseHas('online_orders', ['id' => $recent->id, 'status' => 'refund_pending']);
+        $this->assertDatabaseHas('online_orders', ['id' => $manual->id, 'status' => 'refund_required']);
     }
 
     public function test_late_checkout_and_refund_events_do_not_regress_paid_or_actionable_states(): void
@@ -848,5 +977,30 @@ class MarketplaceCheckoutTest extends TestCase
             'id' => $order->id,
             'status' => 'refund_pending',
         ]);
+    }
+
+    private function createStaleRefundOrder(array $seller, string $paymentIntent): OnlineOrder
+    {
+        $vendor = Vendor::query()->findOrFail($seller['vendor_id']);
+        $order = $vendor->onlineOrders()->create([
+            'public_reference' => (string) Str::uuid(),
+            'idempotency_key' => (string) Str::uuid(),
+            'stripe_checkout_session_id' => 'cs_test_refund_recovery_'.Str::lower(Str::random(8)),
+            'stripe_payment_intent_id' => $paymentIntent,
+            'customer_name' => 'Client remboursement',
+            'customer_email' => 'refund-recovery@example.test',
+            'subtotal' => 9,
+            'platform_fee' => 0,
+            'total' => 9,
+            'currency' => 'eur',
+            'status' => 'refund_pending',
+            'expires_at' => now()->addMinutes(10),
+        ]);
+
+        \\Illuminate\\Support\\Facades\\DB::table('online_orders')
+            ->where('id', $order->id)
+            ->update(['updated_at' => now()->subMinutes(5)]);
+
+        return $order->fresh();
     }
 }
