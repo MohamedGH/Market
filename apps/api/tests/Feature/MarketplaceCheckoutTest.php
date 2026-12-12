@@ -620,7 +620,7 @@ class MarketplaceCheckoutTest extends TestCase
                 $refundKeys[] = $request->header('Idempotency-Key')[0] ?? null;
 
                 if ($refundAttempts === 1) {
-                    throw new \\Illuminate\\Http\\Client\\ConnectionException('Temporary connection interruption.');
+                    throw new \Illuminate\\Http\\Client\\ConnectionException('Temporary connection interruption.');
                 }
 
                 return Http::response([
@@ -997,7 +997,7 @@ class MarketplaceCheckoutTest extends TestCase
             'expires_at' => now()->addMinutes(10),
         ]);
 
-        \\Illuminate\\Support\\Facades\\DB::table('online_orders')
+        \Illuminate\\Support\\Facades\\DB::table('online_orders')
             ->where('id', $order->id)
             ->update(['updated_at' => now()->subMinutes(5)]);
 
