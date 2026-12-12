@@ -784,7 +784,10 @@ class OnlineCheckoutService
             // the same refund rather than creating a second one.
             $this->updateClaimedRefundOutcome($order, $paymentIntent, ['status' => 'failed']);
 
-            throw new RuntimeException('Le paiement est confirmé, mais Stripe n’a pas confirmé le remboursement. Le webhook doit être réessayé.', previous: $exception);
+            throw new RuntimeException(
+                'Le paiement est confirmé, mais Stripe n’a pas confirmé le remboursement. Le webhook doit être réessayé. Détail technique : '.$exception->getMessage(),
+                previous: $exception,
+            );
         }
 
         $this->updateClaimedRefundOutcome($order, $paymentIntent, $refund);
