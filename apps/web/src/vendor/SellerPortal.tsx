@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  Activity, ArrowUpRight, Boxes, ChartNoAxesCombined, CircleDollarSign, ClipboardList,
-  LogOut, Menu, Package, Plus, Receipt, RefreshCw, Search, ShoppingCart, ShoppingBag,
-  Store, TrendingDown, TrendingUp, X, CreditCard,
+  Activity, AlertTriangle, ArrowUpRight, Bell, Boxes, ChartNoAxesCombined, CheckCircle2,
+  CircleDollarSign, ClipboardList, Clock3, LogOut, Menu, Package, Plus, Receipt,
+  RefreshCw, Search, ShoppingCart, ShoppingBag, Store, TrendingDown, TrendingUp, X, CreditCard,
 } from "lucide-react";
 import { ApiError, apiRequest } from "../lib/api";
 import type { VendorProfile, AuthUser } from "../auth/types";
@@ -26,7 +26,19 @@ type Stock = { product_id: number; name: string; sku: string | null; unit: strin
 type MarketOption = { id: number; name: string; city: string };
 type SaleItem = { id: number; label: string; quantity: number; unit_price: number; line_total: number };
 type Sale = { id: number | string; reference: string; total: number | string; payment_method: string; sold_at: string; items: SaleItem[]; pending?: boolean; syncError?: string };
-type OnlineOrder = { id: number; reference: string; status: string; customer_name: string; customer_email: string; total: number; currency: string; created_at: string; paid_at: string | null; items: Array<{ label: string; unit: string; quantity: number; unit_price: number; line_total: number }> };
+type OrderEvent = {
+  id: number; online_order_id: number; event_type: string; from_status: string | null;
+  to_status: string | null; title: string; description: string | null;
+  severity: "info" | "success" | "warning" | "critical"; metadata: Record<string, unknown>;
+  read_at: string | null; created_at: string; order_reference?: string | null; order_status?: string | null;
+};
+type OnlineOrder = {
+  id: number; reference: string; status: string; customer_name: string; customer_email: string;
+  total: number; currency: string; created_at: string; paid_at: string | null; expires_at: string | null;
+  needs_attention: boolean; attention_reason: string | null; issue_acknowledged_at: string | null;
+  issue_acknowledgement_note: string | null; items: Array<{ label: string; unit: string; quantity: number; unit_price: number; line_total: number }>;
+  events: OrderEvent[];
+};
 type Loss = { id: number | string; loss_type: string; quantity: number; unit_cost: number; occurred_at: string; product?: { name: string }; pending?: boolean; syncError?: string };
 type Expense = { id: number | string; category: string; label: string; amount: number; spent_on: string; pending?: boolean; syncError?: string };
 type SaleCartLine = { productId: number; quantity: number };
@@ -50,6 +62,15 @@ type Modal = "product" | "sale" | "stock" | "loss" | "expense" | null;
 
 const currency = (value: number | string) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(Number(value) || 0);
 const formatDate = (value: string) => new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
+const orderStatusLabel = (status: string) => ({
+  pending: "En attente de paiement",
+  paid: "Payée",
+  expired: "Session expirée",
+  failed: "Paiement échoué",
+  refund_pending: "Remboursement en cours",
+  refunded: "Remboursée",
+  refund_required: "Remboursement à vérifier",
+}[status] ?? "Statut inconnu");
 const localDate = () => {
   const date = new Date();
   const offset = date.getTimezoneOffset() * 60000;
@@ -88,6 +109,12 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
   const [stockMarketId, setStockMarketId] = useState<number | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
+  const [orderEvents, setOrderEvents] = useState<OrderEvent[]>([]);
+  const [unreadOrderEvents, setUnreadOrderEvents] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [orderFilter, setOrderFilter] = useState<"all" | "attention" | "pending" | "paid" | "closed">("all");
+  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
+  const [orderActionBusy, setOrderActionBusy] = useState(false);
   const [losses, setLosses] = useState<Loss[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
@@ -135,12 +162,13 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     setLoading(true);
     setError("");
     try {
-      const [productResult, stockResult, movementResult, salesResult, ordersResult, lossResult, expenseResult, dashboardResult, marketResult] = await Promise.all([
+      const [productResult, stockResult, movementResult, salesResult, ordersResult, orderEventsResult, lossResult, expenseResult, dashboardResult, marketResult] = await Promise.all([
         apiRequest<{ data: Product[] }>(base + "/products", token),
         apiRequest<{ data: Stock[] }>(base + "/stock", token),
         apiRequest<{ data: StockMovement[] }>(base + "/stock/movements", token),
         apiRequest<{ data: Sale[] }>(base + "/sales", token),
         apiRequest<{ data: OnlineOrder[] }>(base + "/online-orders", token),
+        apiRequest<{ data: OrderEvent[]; unread_count: number }>(base + "/online-order-events", token),
         apiRequest<{ data: Loss[] }>(base + "/losses", token),
         apiRequest<{ data: Expense[] }>(base + "/expenses", token),
         apiRequest<Dashboard>(base + "/dashboard", token),
@@ -150,6 +178,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       setStock(stockResult.data);
       setSales(salesResult.data);
       setOnlineOrders(ordersResult.data);
+      setOrderEvents(orderEventsResult.data);
+      setUnreadOrderEvents(orderEventsResult.unread_count);
       setLosses(lossResult.data);
       setExpenses(expenseResult.data);
       setDashboard(dashboardResult);
@@ -175,6 +205,29 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     } finally {
       setLoading(false);
     }
+  }, [base, token]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadOrderNotifications = async () => {
+      if (!navigator.onLine) return;
+      try {
+        const result = await apiRequest<{ data: OrderEvent[]; unread_count: number }>(base + "/online-order-events", token);
+        if (!cancelled) {
+          setOrderEvents(result.data);
+          setUnreadOrderEvents(result.unread_count);
+        }
+      } catch {
+        // The global refresh displays API errors; background polling stays quiet.
+      }
+    };
+    const interval = window.setInterval(() => void loadOrderNotifications(), 30000);
+    window.addEventListener("online", loadOrderNotifications);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("online", loadOrderNotifications);
+    };
   }, [base, token]);
 
   useEffect(() => {
@@ -267,6 +320,15 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       });
     return [...localSales, ...sales].sort((a, b) => b.sold_at.localeCompare(a.sold_at));
   }, [pendingOperations, products, sales]);
+
+  const visibleOnlineOrders = useMemo(() => onlineOrders.filter((order) => {
+    if (orderFilter === "attention") return order.needs_attention;
+    if (orderFilter === "pending") return order.status === "pending";
+    if (orderFilter === "paid") return order.status === "paid";
+    if (orderFilter === "closed") return ["expired", "failed", "refunded", "refund_required"].includes(order.status);
+    return true;
+  }), [onlineOrders, orderFilter]);
+  const selectedOrder = onlineOrders.find((order) => order.id === selectedOrderId) ?? null;
 
   const visibleLosses = useMemo(() => {
     const localLosses = pendingOperations
@@ -678,6 +740,42 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     }
   }
 
+  async function openOrderNotification(event: OrderEvent) {
+    try {
+      if (!event.read_at) {
+        await apiRequest(base + "/online-order-events/" + event.id + "/read", token, { method: "POST" });
+        setUnreadOrderEvents((count) => Math.max(0, count - 1));
+        setOrderEvents((current) => current.map((item) => item.id === event.id ? { ...item, read_at: new Date().toISOString() } : item));
+      }
+      setSelectedOrderId(event.online_order_id);
+      setView("orders");
+      setNotificationsOpen(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "La notification n'a pas pu être ouverte.");
+    }
+  }
+
+  async function acknowledgeOrderIssue(order: OnlineOrder) {
+    const note = window.prompt(
+      "Note de suivi interne (facultative) :",
+      order.issue_acknowledgement_note ?? "",
+    );
+    if (note === null) return;
+    setOrderActionBusy(true);
+    try {
+      await apiRequest(base + "/online-orders/" + order.id + "/acknowledge", token, {
+        method: "POST",
+        body: JSON.stringify({ note }),
+      });
+      setSelectedOrderId(order.id);
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "La prise en charge n'a pas pu être enregistrée.");
+    } finally {
+      setOrderActionBusy(false);
+    }
+  }
+
   const title = nav.find((item) => item.id === view)?.label ?? "Vue d'ensemble";
 
   return (
@@ -703,7 +801,22 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
       <main className="seller-main">
         <header className="seller-topbar">
           <div className="seller-topbar-crumb"><button ref={mobileMenuButtonRef} type="button" className="seller-mobile-menu" onClick={() => setMobileNavOpen((open) => !open)} aria-label={mobileNavOpen ? "Fermer le menu" : "Ouvrir le menu"} aria-expanded={mobileNavOpen} aria-controls="seller-primary-navigation">{mobileNavOpen ? <X size={19} /> : <Menu size={19} />}</button><span>Marché Connect</span><b>/</b><strong>{title}</strong></div>
-          <div className="seller-top-actions"><span className="seller-live"><i className={offline ? "offline" : pendingOperations.length ? "pending" : ""} /> {offline ? "Hors connexion" : syncing ? "Synchronisation…" : pendingOperations.length ? "En attente de synchronisation" : "Synchronisé"}</span><button className="seller-icon-button" onClick={() => { void refresh(); void syncQueue(); }} title="Actualiser et synchroniser"><RefreshCw size={17} /></button></div>
+          <div className="seller-top-actions">
+            <span className="seller-live"><i className={offline ? "offline" : pendingOperations.length ? "pending" : ""} /> {offline ? "Hors connexion" : syncing ? "Synchronisation…" : pendingOperations.length ? "En attente de synchronisation" : "Synchronisé"}</span>
+            <div className="seller-notification-wrap">
+              <button type="button" className="seller-icon-button seller-notification-button" onClick={() => setNotificationsOpen((open) => !open)} aria-label={unreadOrderEvents ? "Notifications non lues : " + unreadOrderEvents : "Notifications"} aria-expanded={notificationsOpen}>
+                <Bell size={17} />{unreadOrderEvents > 0 && <span className="seller-notification-count">{unreadOrderEvents > 99 ? "99+" : unreadOrderEvents}</span>}
+              </button>
+              {notificationsOpen && <div className="seller-notification-popover" role="dialog" aria-label="Notifications des commandes">
+                <div className="seller-notification-heading"><div><strong>Notifications</strong><small>{unreadOrderEvents} non lue(s)</small></div><button type="button" onClick={() => setNotificationsOpen(false)} aria-label="Fermer"><X size={15} /></button></div>
+                {orderEvents.length ? orderEvents.slice(0, 8).map((event) => <button type="button" className={"seller-notification-item " + (event.read_at ? "" : "is-unread")} key={event.id} onClick={() => void openOrderNotification(event)}>
+                  <span className={"seller-notification-dot " + event.severity} />
+                  <span className="seller-notification-copy"><strong>{event.title}</strong><small>{event.order_reference ? "#" + event.order_reference.slice(-6).toUpperCase() + " · " : ""}{event.description ?? "Mise à jour de la commande"}</small><time>{formatDate(event.created_at)}</time></span>
+                </button>) : <div className="seller-notification-empty">Aucune notification pour le moment.</div>}
+              </div>}
+            </div>
+            <button className="seller-icon-button" onClick={() => { void refresh(); void syncQueue(); }} title="Actualiser et synchroniser"><RefreshCw size={17} /></button>
+          </div>
         </header>
 
         <div className="seller-content">
@@ -800,17 +913,65 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
           </section>}
 
 
-          {!loading && view === "orders" && <section className="seller-panel">
-            <div className="seller-panel-heading seller-mobile-stack-heading"><div><h2>Commandes de la marketplace</h2><p>Commandes en ligne reçues par votre commerce. Le stock est débité uniquement après confirmation du paiement.</p></div><button className="seller-secondary" onClick={() => void refresh()}><RefreshCw size={14} /> Actualiser</button></div>
-            {onlineOrders.length ? <>
-              <div className="seller-table-wrap seller-desktop-table"><table><thead><tr><th>COMMANDE</th><th>CLIENT</th><th>ARTICLES</th><th>STATUT</th><th>TOTAL</th></tr></thead><tbody>{onlineOrders.map((order) => <tr key={order.id}><td className="seller-code">{"#" + order.reference.slice(-6).toUpperCase()}<small>{formatDate(order.created_at)}</small></td><td><strong>{order.customer_name}</strong><small>{order.customer_email}</small></td><td>{order.items.map((item) => item.label + " × " + item.quantity + " " + item.unit).join(", ")}</td><td><span className={order.status === "paid" ? "seller-stock-badge" : "seller-stock-badge low"}>{order.status === "paid" ? "Payée" : order.status === "pending" ? "En attente de paiement" : order.status === "refund_pending" ? "Remboursement en cours" : order.status === "refunded" ? "Remboursée" : order.status === "refund_required" ? "Remboursement à vérifier" : order.status === "expired" ? "Expirée" : "Échec"}</span></td><td className="seller-amount">{currency(order.total)}</td></tr>)}</tbody></table></div>
-              <div className="seller-mobile-cards seller-mobile-card-list seller-order-card-list">{onlineOrders.map((order) => <article className="seller-mobile-card" key={order.id}>
-                <div className="seller-mobile-card-heading"><div><strong>{"#" + order.reference.slice(-6).toUpperCase()}</strong><small>{formatDate(order.created_at)}</small></div><strong className="seller-amount">{currency(order.total)}</strong></div>
-                <div className="seller-mobile-card-customer"><strong>{order.customer_name}</strong><a href={"mailto:" + order.customer_email}>{order.customer_email}</a></div>
-                <p className="seller-mobile-card-description">{order.items.map((item) => item.label + " × " + item.quantity + " " + item.unit).join(", ")}</p>
-                <div className="seller-mobile-card-footer"><span className={order.status === "paid" ? "seller-stock-badge" : "seller-stock-badge low"}>{order.status === "paid" ? "Payée" : order.status === "pending" ? "En attente de paiement" : order.status === "refund_pending" ? "Remboursement en cours" : order.status === "refunded" ? "Remboursée" : order.status === "refund_required" ? "Remboursement à vérifier" : order.status === "expired" ? "Expirée" : "Échec"}</span></div>
-              </article>)}</div>
-            </> : <Empty title="Aucune commande en ligne" description="Les commandes réglées depuis la boutique Market apparaîtront ici après confirmation de Stripe." />}
+          {!loading && view === "orders" && <section className="seller-orders-workspace">
+            <div className="seller-panel seller-orders-overview">
+              <div className="seller-panel-heading seller-mobile-stack-heading"><div><h2>Suivi des commandes</h2><p>Statuts synchronisés avec Stripe, événements horodatés et incidents à traiter.</p></div><button className="seller-secondary" onClick={() => void refresh()}><RefreshCw size={14} /> Actualiser</button></div>
+              <div className="seller-order-metrics">
+                <div><small>Commandes</small><strong>{onlineOrders.length}</strong></div>
+                <div><small>À surveiller</small><strong className="is-warning">{onlineOrders.filter((order) => order.needs_attention).length}</strong></div>
+                <div><small>En attente</small><strong>{onlineOrders.filter((order) => order.status === "pending").length}</strong></div>
+                <div><small>Payées</small><strong className="is-success">{onlineOrders.filter((order) => order.status === "paid").length}</strong></div>
+              </div>
+              <div className="seller-order-filters" role="group" aria-label="Filtrer les commandes">
+                {([
+                  ["all", "Toutes"],
+                  ["attention", "À traiter"],
+                  ["pending", "En attente"],
+                  ["paid", "Payées"],
+                  ["closed", "Clôturées"],
+                ] as const).map(([key, label]) => <button type="button" key={key} className={orderFilter === key ? "active" : ""} onClick={() => setOrderFilter(key)}>{label}{key === "attention" && onlineOrders.some((order) => order.needs_attention) && <span>{onlineOrders.filter((order) => order.needs_attention).length}</span>}</button>)}
+              </div>
+              {visibleOnlineOrders.length ? <>
+                <div className="seller-table-wrap seller-desktop-table"><table><thead><tr><th>COMMANDE</th><th>CLIENT</th><th>ARTICLES</th><th>STATUT</th><th>TOTAL</th><th>SUIVI</th></tr></thead><tbody>{visibleOnlineOrders.map((order) => <tr key={order.id} className={order.needs_attention ? "seller-order-row-attention" : ""}>
+                  <td className="seller-code">{"#" + order.reference.slice(-6).toUpperCase()}<small>{formatDate(order.created_at)}</small></td>
+                  <td><strong>{order.customer_name}</strong><small>{order.customer_email}</small></td>
+                  <td>{order.items.map((item) => item.label + " × " + item.quantity + " " + item.unit).join(", ")}</td>
+                  <td><span className={order.status === "paid" || order.status === "refunded" ? "seller-stock-badge" : "seller-stock-badge low"}>{orderStatusLabel(order.status)}</span></td>
+                  <td className="seller-amount">{currency(order.total)}</td>
+                  <td><button type="button" className="seller-table-action" onClick={() => setSelectedOrderId(order.id)}>{selectedOrderId === order.id ? "Ouverte" : "Détails"} <ArrowUpRight size={12} /></button></td>
+                </tr>)}</tbody></table></div>
+                <div className="seller-mobile-cards seller-mobile-card-list seller-order-card-list">{visibleOnlineOrders.map((order) => <article className={"seller-mobile-card " + (order.needs_attention ? "seller-order-mobile-attention" : "")} key={order.id}>
+                  <div className="seller-mobile-card-heading"><div><strong>{"#" + order.reference.slice(-6).toUpperCase()}</strong><small>{formatDate(order.created_at)}</small></div><strong className="seller-amount">{currency(order.total)}</strong></div>
+                  <div className="seller-mobile-card-customer"><strong>{order.customer_name}</strong><a href={"mailto:" + order.customer_email}>{order.customer_email}</a></div>
+                  <p className="seller-mobile-card-description">{order.items.map((item) => item.label + " × " + item.quantity + " " + item.unit).join(", ")}</p>
+                  <div className="seller-mobile-card-footer"><span className={order.status === "paid" || order.status === "refunded" ? "seller-stock-badge" : "seller-stock-badge low"}>{orderStatusLabel(order.status)}</span>{order.needs_attention && <span className="seller-order-attention-tag"><AlertTriangle size={12} /> À traiter</span>}</div>
+                  <button type="button" className="seller-secondary seller-order-mobile-open" onClick={() => setSelectedOrderId(order.id)}>Voir le suivi <ArrowUpRight size={13} /></button>
+                </article>)}</div>
+              </> : <Empty title={onlineOrders.length ? "Aucun résultat pour ce filtre" : "Aucune commande en ligne"} description={onlineOrders.length ? "Choisissez un autre filtre pour afficher les commandes." : "Les commandes reçues via la boutique Market apparaîtront ici dès leur création."} />}
+            </div>
+            {selectedOrder && <section className="seller-panel seller-order-detail" aria-live="polite">
+              <div className="seller-panel-heading seller-order-detail-heading"><div><span className="seller-eyebrow">DOSSIER DE COMMANDE</span><h2>{"#" + selectedOrder.reference.slice(-6).toUpperCase()} · {orderStatusLabel(selectedOrder.status)}</h2><p>{selectedOrder.customer_name} · {selectedOrder.customer_email} · {currency(selectedOrder.total)}</p></div><button type="button" className="seller-icon-button" aria-label="Fermer le détail" onClick={() => setSelectedOrderId(null)}><X size={16} /></button></div>
+              {selectedOrder.needs_attention && <div className={"seller-order-issue " + (selectedOrder.issue_acknowledged_at ? "is-acknowledged" : "")}>
+                <AlertTriangle size={18} />
+                <div><strong>{selectedOrder.issue_acknowledged_at ? "Problème pris en charge" : "Action requise"}</strong><p>{selectedOrder.attention_reason ?? "Cette commande nécessite une vérification."}</p>{selectedOrder.issue_acknowledgement_note && <small>Note : {selectedOrder.issue_acknowledgement_note}</small>}</div>
+                {!selectedOrder.issue_acknowledged_at && <button type="button" className="seller-primary" onClick={() => void acknowledgeOrderIssue(selectedOrder)} disabled={orderActionBusy}>{orderActionBusy ? "Enregistrement…" : "Marquer comme pris en charge"}</button>}
+                {selectedOrder.issue_acknowledged_at && <span className="seller-issue-acknowledged"><CheckCircle2 size={15} /> {formatDate(selectedOrder.issue_acknowledged_at)}</span>}
+              </div>}
+              <div className="seller-order-detail-grid">
+                <div><small>Créée le</small><strong>{formatDate(selectedOrder.created_at)}</strong></div>
+                <div><small>Expiration du paiement</small><strong>{selectedOrder.expires_at ? formatDate(selectedOrder.expires_at) : "—"}</strong></div>
+                <div><small>Paiement confirmé</small><strong>{selectedOrder.paid_at ? formatDate(selectedOrder.paid_at) : "Non confirmé"}</strong></div>
+              </div>
+              <div className="seller-order-items"><strong>Articles</strong>{selectedOrder.items.map((item, index) => <div key={index}><span>{item.label} × {item.quantity} {item.unit}</span><strong>{currency(item.line_total)}</strong></div>)}</div>
+              <div className="seller-order-timeline">
+                <div className="seller-order-timeline-heading"><div><h3>Historique des événements</h3><p>Chronologie des changements reçus et enregistrés par Market.</p></div><span>{selectedOrder.events.length} événement(s)</span></div>
+                {selectedOrder.events.length ? [...selectedOrder.events].reverse().map((event) => <article className={"seller-order-event " + event.severity} key={event.id}>
+                  <span className="seller-order-event-marker" />
+                  <div><div className="seller-order-event-title"><strong>{event.title}</strong><time>{formatDate(event.created_at)}</time></div><p>{event.description}</p>{event.from_status !== event.to_status && event.to_status && <small>{event.from_status ? orderStatusLabel(event.from_status) + " → " : "Statut initial : "}{orderStatusLabel(event.to_status)}</small>}</div>
+                </article>) : <p className="seller-order-no-events">Aucun événement détaillé n'a encore été enregistré.</p>}
+              </div>
+              <p className="seller-order-safety-note"><Clock3 size={14} /> Les états de paiement et de remboursement proviennent de Stripe. La prise en charge interne ne modifie jamais le paiement.</p>
+            </section>}
           </section>}
 
           {!loading && view === "losses" && <section className="seller-panel">
