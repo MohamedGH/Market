@@ -15,14 +15,14 @@ class MarketplaceCheckoutTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function publishedSellerProduct(): array
+    private function publishedSellerProduct(string $suffix = ''): array
     {
         $registration = $this->postJson('/api/auth/register', [
             'name' => 'Camille Marchand',
-            'email' => 'camille-market@example.test',
+            'email' => $suffix === '' ? 'camille-market@example.test' : 'camille-market-'.$suffix.'@example.test',
             'password' => 'market-connect-strong-password',
             'password_confirmation' => 'market-connect-strong-password',
-            'business_name' => 'Les Jardins du Marché',
+            'business_name' => $suffix === '' ? 'Les Jardins du Marché' : 'Les Jardins du Marché '.$suffix,
             'city' => 'Lille',
         ])->assertCreated();
 
@@ -1071,7 +1071,7 @@ class MarketplaceCheckoutTest extends TestCase
             ])->assertCreated();
 
         $event = \App\Models\OnlineOrderEvent::query()->firstOrFail();
-        $secondSeller = $this->publishedSellerProduct();
+        $secondSeller = $this->publishedSellerProduct('second');
 
         $this->withHeaders(['Authorization' => 'Bearer '.$secondSeller['token']])
             ->postJson('/api/vendor/'.$secondSeller['vendor_id'].'/online-order-events/'.$event->id.'/read')

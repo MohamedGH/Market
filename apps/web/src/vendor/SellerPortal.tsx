@@ -744,9 +744,8 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     try {
       if (!event.read_at) {
         await apiRequest(base + "/online-order-events/" + event.id + "/read", token, { method: "POST" });
-        setUnreadOrderEvents((count) => Math.max(0, count - 1));
-        setOrderEvents((current) => current.map((item) => item.id === event.id ? { ...item, read_at: new Date().toISOString() } : item));
       }
+      await refresh();
       setSelectedOrderId(event.online_order_id);
       setView("orders");
       setNotificationsOpen(false);
