@@ -29,7 +29,7 @@ class MarketplaceCheckoutTest extends TestCase
         $vendorId = $registration->json('vendors.0.id');
         $vendor = Vendor::query()->findOrFail($vendorId);
         $vendor->update([
-            'stripe_account_id' => 'acct_market_checkout_test',
+            'stripe_account_id' => $suffix === '' ? 'acct_market_checkout_test' : 'acct_market_checkout_test_'.$suffix,
             'stripe_charges_enabled' => true,
             'stripe_payouts_enabled' => true,
         ]);
