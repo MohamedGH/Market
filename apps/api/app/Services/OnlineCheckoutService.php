@@ -11,6 +11,7 @@ use App\Models\TerminalPaymentSession;
 use App\Models\StockMovement;
 use App\Models\Vendor;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -613,6 +614,73 @@ class OnlineCheckoutService
         }
 
         return false;
+    }
+
+    /**
+     * Recover Checkout refunds whose worker claimed refund_pending and then
+     * stopped before recording the Stripe outcome. Failed/partial refunds are
+     * deliberately left for operator review; this job only reconciles stale
+     * in-flight claims and never invents a second refund attempt.
+     *
+     * @return array{checked:int,claimed:int,refunded:int,still_pending:int,requires_attention:int,errors:int,skipped:int}
+     */
+    public function recoverStaleRefunds(int $limit = 50): array
+    {
+        $limit = max(1, min($limit, 500));
+        $staleBefore = now()->subMinutes(2);
+
+        $orders = OnlineOrder::query()
+            ->where('status', 'refund_pending')
+            ->whereNotNull('stripe_payment_intent_id')
+            ->where('updated_at', '<=', $staleBefore)
+            ->orderBy('updated_at')
+            ->limit($limit)
+            ->get();
+
+        $result = [
+            'checked' => $orders->count(),
+            'claimed' => 0,
+            'refunded' => 0,
+            'still_pending' => 0,
+            'requires_attention' => 0,
+            'errors' => 0,
+            'skipped' => 0,
+        ];
+
+        foreach ($orders as $order) {
+            $paymentIntent = (string) $order->stripe_payment_intent_id;
+
+            try {
+                // Re-check the stale claim under the vendor + order locks. A
+                // webhook or another scheduler may already own/reconcile it.
+                if (! $this->claimRefundForOrder($order, $paymentIntent)) {
+                    $result['skipped']++;
+
+                    continue;
+                }
+
+                $result['claimed']++;
+                $this->submitClaimedRefund($order, $paymentIntent);
+
+                $status = $order->fresh()?->status;
+                if ($status === 'refunded') {
+                    $result['refunded']++;
+                } elseif ($status === 'refund_pending') {
+                    $result['still_pending']++;
+                } else {
+                    $result['requires_attention']++;
+                }
+            } catch (Throwable $exception) {
+                $result['errors']++;
+
+                Log::warning('Checkout refund recovery failed.', [
+                    'online_order_id' => $order->id,
+                    'exception' => $exception::class,
+                ]);
+            }
+        }
+
+        return $result;
     }
 
     /**
