@@ -528,7 +528,7 @@ class MarketplaceCheckoutTest extends TestCase
             ->update([
                 'status' => 'refund_pending',
                 'stripe_payment_intent_id' => 'pi_market_existing_refund',
-                'updated_at' => now()->subMinutes(5),
+                'updated_at' => now(),
             ]);
 
         $event = [
@@ -554,6 +554,18 @@ class MarketplaceCheckoutTest extends TestCase
         $timestamp = (string) time();
         $signature = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$eventPayload, 'whsec_market_checkout');
 
+        // An early Stripe retry must remain retryable while the original
+        // worker claim is recent. It must not be acknowledged and lost.
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => $signature,
+        ], $eventPayload)->assertStatus(500);
+
+        \Illuminate\Support\Facades\DB::table('online_orders')
+            ->where('id', $order->id)
+            ->update(['updated_at' => now()->subMinutes(5)]);
+
+        // Once the claim is stale, recover the refund already accepted by Stripe.
         $this->call('POST', '/api/webhooks/stripe', [], [], [], [
             'CONTENT_TYPE' => 'application/json',
             'HTTP_STRIPE_SIGNATURE' => $signature,
