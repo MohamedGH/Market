@@ -40,6 +40,39 @@ services:
     networks:
       - market
 
+  scheduler:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    working_dir: /var/www/html
+    command: ["php", "artisan", "schedule:work"]
+    volumes:
+      - ./apps/api:/var/www/html
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://127.0.0.1:8000
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: ${MARKET_DB_DATABASE:-marche_connect}
+      DB_USERNAME: ${MARKET_DB_USERNAME:-marche}
+      DB_PASSWORD: ${MARKET_DB_PASSWORD:-marche_local_dev}
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      MEILISEARCH_HOST: http://meilisearch:7700
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-marche-connect-local-master-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - market
+
   postgres:
     image: postgis/postgis:17-3.5
     restart: unless-stopped
