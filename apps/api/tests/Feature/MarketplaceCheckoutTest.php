@@ -380,7 +380,7 @@ class MarketplaceCheckoutTest extends TestCase
                 'status' => 'open',
                 'expires_at' => now()->addMinutes(45)->timestamp,
             ], 200),
-            'https://api.stripe.com/v1/refunds*' => Http::response(['data' => [], 'has_more' => false], 200),
+            'https://api.stripe.com/v1/refunds?*' => Http::response(['data' => [], 'has_more' => false], 200),
             'https://api.stripe.com/v1/refunds' => Http::response([
                 'id' => 're_test_market_refund',
                 'status' => 'succeeded',
@@ -447,7 +447,7 @@ class MarketplaceCheckoutTest extends TestCase
             && str_contains($request->body(), 'payment_intent=pi_market_checkout_conflict')
             && str_contains($request->body(), 'reverse_transfer=true')
             && str_contains($request->body(), 'refund_application_fee=true')
-            && $request->header('Idempotency-Key') === 'market-order-refund-'.$order->id
+            && ($request->header('Idempotency-Key')[0] ?? null) === 'market-order-refund-'.$order->id
         );
         // Requests made before the webhook are the Connect account lookup and
         // Checkout Session creation; only one additional request may refund.
@@ -604,7 +604,7 @@ class MarketplaceCheckoutTest extends TestCase
 
             if (str_starts_with($request->url(), 'https://api.stripe.com/v1/refunds') && $request->method() === 'POST') {
                 $refundAttempts++;
-                $refundKeys[] = $request->header('Idempotency-Key');
+                $refundKeys[] = $request->header('Idempotency-Key')[0] ?? null;
 
                 if ($refundAttempts === 1) {
                     return Http::response([
