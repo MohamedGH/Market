@@ -97,7 +97,17 @@ class StripeWebhookController
                     'checkout.session.async_payment_failed',
                 ], true)
             ) {
-                $this->onlineCheckout->handleCheckoutEvent($type, is_array($object) ? $object : []);
+                $retryCheckoutWebhook = $this->onlineCheckout->handleCheckoutEvent(
+                    $type,
+                    is_array($object) ? $object : [],
+                );
+
+                if ($retryCheckoutWebhook) {
+                    // A previous worker has claimed the refund but has not
+                    // confirmed the Stripe result. Ask Stripe to retry this
+                    // delivery rather than acknowledging a possibly lost job.
+                    return response()->json(['message' => 'Remboursement en cours de reprise.'], 500);
+                }
             }
         } catch (Throwable $exception) {
             Log::error('Stripe webhook processing failed.', [
