@@ -33,7 +33,7 @@ type OrderEvent = {
   read_at: string | null; created_at: string; order_reference?: string | null; order_status?: string | null;
 };
 type OnlineOrder = {
-  id: number; reference: string; status: string; customer_name: string; customer_email: string;
+  id: number; reference: string; status: string; fulfillment_status: string; customer_name: string; customer_email: string;
   total: number; currency: string; created_at: string; paid_at: string | null; expires_at: string | null;
   needs_attention: boolean; attention_reason: string | null; issue_acknowledged_at: string | null;
   issue_acknowledgement_note: string | null; items: Array<{ label: string; unit: string; quantity: number; unit_price: number; line_total: number }>;
@@ -70,6 +70,11 @@ const orderStatusLabel = (status: string) => ({
   refund_pending: "Remboursement en cours",
   refunded: "Remboursée",
   refund_required: "Remboursement à vérifier",
+  awaiting_payment: "En attente du paiement",
+  confirmed: "Commande confirmée",
+  preparing: "En préparation",
+  ready: "Prête à récupérer",
+  completed: "Commande remise",
 }[status] ?? "Statut inconnu");
 const localDate = () => {
   const date = new Date();
@@ -754,6 +759,22 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
     }
   }
 
+  async function updateOrderFulfillment(order: OnlineOrder, status: "preparing" | "ready" | "completed") {
+    setOrderActionBusy(true);
+    try {
+      await apiRequest(base + "/online-orders/" + order.id + "/fulfillment", token, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setSelectedOrderId(order.id);
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "La progression de la commande n'a pas pu être mise à jour.");
+    } finally {
+      setOrderActionBusy(false);
+    }
+  }
+
   async function acknowledgeOrderIssue(order: OnlineOrder) {
     const note = window.prompt(
       "Note de suivi interne (facultative) :",
@@ -960,6 +981,10 @@ export default function SellerPortal({ token, user, vendor, onLogout }: Props) {
                 <div><small>Créée le</small><strong>{formatDate(selectedOrder.created_at)}</strong></div>
                 <div><small>Expiration du paiement</small><strong>{selectedOrder.expires_at ? formatDate(selectedOrder.expires_at) : "—"}</strong></div>
                 <div><small>Paiement confirmé</small><strong>{selectedOrder.paid_at ? formatDate(selectedOrder.paid_at) : "Non confirmé"}</strong></div>
+              </div>
+              <div className="seller-order-fulfillment">
+                <div><small>Avancement communiqué au client</small><strong>{orderStatusLabel(selectedOrder.fulfillment_status)}</strong><p>Chaque étape déclenche une notification e-mail et apparaît dans le lien de suivi client.</p></div>
+                {selectedOrder.status === "paid" && selectedOrder.fulfillment_status !== "completed" && <button type="button" className="seller-primary" disabled={orderActionBusy} onClick={() => void updateOrderFulfillment(selectedOrder, selectedOrder.fulfillment_status === "confirmed" ? "preparing" : selectedOrder.fulfillment_status === "preparing" ? "ready" : "completed")}>{orderActionBusy ? "Enregistrement…" : selectedOrder.fulfillment_status === "confirmed" ? "Démarrer la préparation" : selectedOrder.fulfillment_status === "preparing" ? "Marquer comme prête" : "Confirmer la remise"} <ArrowUpRight size={14} /></button>}
               </div>
               <div className="seller-order-items"><strong>Articles</strong>{selectedOrder.items.map((item, index) => <div key={index}><span>{item.label} × {item.quantity} {item.unit}</span><strong>{currency(item.line_total)}</strong></div>)}</div>
               <div className="seller-order-timeline">

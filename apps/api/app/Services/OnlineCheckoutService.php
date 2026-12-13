@@ -11,8 +11,10 @@ use App\Models\StockItem;
 use App\Models\TerminalPaymentSession;
 use App\Models\StockMovement;
 use App\Models\Vendor;
+use App\Mail\OnlineOrderStatusChanged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -319,8 +321,8 @@ class OnlineCheckoutService
         }
 
         return $this->publicOrder(OnlineOrder::query()
-            ->with(['vendor:id,business_name,city', 'items'])
-            ->findOrFail($order->id));
+            ->with(['vendor:id,business_name,city', 'items', 'events'])
+            ->findOrFail($order->id), true);
     }
 
     /**
@@ -775,13 +777,20 @@ class OnlineCheckoutService
             throw new RuntimeException('STRIPE_FRONTEND_URL doit être configuré.');
         }
 
+        $tracking = $this->customerTrackingCredentials($order);
+        $trackingQuery = http_build_query([
+            'track' => $order->public_reference,
+            'track_expires' => $tracking['expires'],
+            'track_signature' => $tracking['signature'],
+        ], '', '&', PHP_QUERY_RFC3986);
+
         $parameters = [
             'mode' => 'payment',
             'locale' => 'fr',
             'customer_email' => $order->customer_email,
             'client_reference_id' => $order->public_reference,
-            'success_url' => $frontendUrl.'/shop?payment=success&session_id={CHECKOUT_SESSION_ID}',
-            'cancel_url' => $frontendUrl.'/shop?payment=cancelled',
+            'success_url' => $frontendUrl.'/shop?payment=success&session_id={CHECKOUT_SESSION_ID}&'.$trackingQuery,
+            'cancel_url' => $frontendUrl.'/shop?payment=cancelled&'.$trackingQuery,
             'expires_at' => $order->expires_at->timestamp,
             'metadata[market_order_id]' => (string) $order->id,
             'metadata[vendor_id]' => (string) $order->vendor_id,
@@ -1079,15 +1088,28 @@ class OnlineCheckoutService
         }
 
         if ($changed) {
-            $this->recordOrderEvent(
-                $order,
-                $eventType,
-                $title,
-                $description,
-                $severity,
-                $previousStatus,
-                $metadata,
-            );
+            $this->recordOrderEvent($order, $eventType, $title, $description, $severity, $previousStatus, $metadata);
+
+            if ($nextStatus === 'paid' && $order->fulfillment_status === 'awaiting_payment') {
+                $order->update(['fulfillment_status' => 'confirmed']);
+                $this->recordOrderEvent(
+                    $order,
+                    'fulfillment.confirmed',
+                    'Commande confirmée',
+                    'Le paiement est confirmé. Le vendeur peut maintenant préparer votre commande.',
+                    'success',
+                    'awaiting_payment',
+                    [],
+                    'confirmed',
+                );
+                $this->notifyCustomerStatusChanged(
+                    $order,
+                    'Commande confirmée',
+                    'Votre paiement est confirmé et votre commande a été transmise au vendeur.',
+                );
+            } else {
+                $this->notifyCustomerStatusChanged($order, $title, $description);
+            }
         }
     }
 
@@ -1099,18 +1121,175 @@ class OnlineCheckoutService
         string $severity = 'info',
         ?string $fromStatus = null,
         array $metadata = [],
+        ?string $toStatus = null,
     ): void {
         OnlineOrderEvent::query()->create([
             'online_order_id' => $order->id,
             'vendor_id' => $order->vendor_id,
             'event_type' => $eventType,
             'from_status' => $fromStatus,
-            'to_status' => $order->status,
+            'to_status' => $toStatus ?? $order->status,
             'title' => $title,
             'description' => $description,
             'severity' => $severity,
             'metadata' => $metadata,
         ]);
+    }
+
+    /**
+     * Advance fulfilment independently from the Stripe payment state.
+     *
+     * @return array<string, mixed>
+     */
+    public function updateFulfillmentStatus(Vendor $vendor, OnlineOrder $order, string $nextStatus): array
+    {
+        return DB::transaction(function () use ($vendor, $order, $nextStatus): array {
+            Vendor::query()->whereKey($vendor->id)->lockForUpdate()->firstOrFail();
+            $lockedOrder = $vendor->onlineOrders()->lockForUpdate()->findOrFail($order->id);
+
+            abort_unless($lockedOrder->status === 'paid', 422, 'Seules les commandes payées peuvent être préparées.');
+
+            $currentStatus = (string) $lockedOrder->fulfillment_status;
+            $nextByStatus = [
+                'confirmed' => 'preparing',
+                'preparing' => 'ready',
+                'ready' => 'completed',
+            ];
+
+            if ($currentStatus !== $nextStatus) {
+                abort_unless(($nextByStatus[$currentStatus] ?? null) === $nextStatus, 422, 'Cette étape ne suit pas la progression actuelle de la commande.');
+
+                $labels = [
+                    'preparing' => ['Commande en préparation', 'Le vendeur prépare actuellement votre commande.'],
+                    'ready' => ['Commande prête', 'Votre commande est prête à être récupérée auprès du vendeur.'],
+                    'completed' => ['Commande remise', 'Le vendeur a confirmé la remise de votre commande.'],
+                ];
+                abort_unless(isset($labels[$nextStatus]), 422, 'Étape de préparation invalide.');
+                [$title, $description] = $labels[$nextStatus];
+
+                $lockedOrder->update(['fulfillment_status' => $nextStatus]);
+                $this->recordOrderEvent(
+                    $lockedOrder,
+                    'fulfillment.'.$nextStatus,
+                    $title,
+                    $description,
+                    'success',
+                    $currentStatus,
+                    [],
+                    $nextStatus,
+                );
+                $this->notifyCustomerStatusChanged($lockedOrder, $title, $description);
+            }
+
+            return [
+                'id' => $lockedOrder->id,
+                'status' => $lockedOrder->status,
+                'fulfillment_status' => $lockedOrder->fulfillment_status,
+            ];
+        }, 3);
+    }
+
+    /**
+     * Validate the signed, time-limited customer link and return customer-safe data.
+     *
+     * @return array<string, mixed>
+     */
+    public function customerOrderTracking(string $reference, int $expires, string $signature): array
+    {
+        abort_unless($expires >= now()->timestamp && $expires <= now()->addDays(91)->timestamp, 403, 'Ce lien de suivi a expiré ou est invalide.');
+
+        $key = (string) config('app.key');
+        abort_if($key === '', 503, 'La clé de signature de l’application n’est pas configurée.');
+
+        $expected = hash_hmac('sha256', $reference.'|'.$expires, $key);
+        abort_unless(hash_equals($expected, $signature), 403, 'Ce lien de suivi est invalide.');
+
+        $order = OnlineOrder::query()
+            ->where('public_reference', $reference)
+            ->with([
+                'vendor:id,business_name,city',
+                'items',
+                'events' => fn ($query) => $query->orderByDesc('created_at')->limit(100),
+            ])
+            ->firstOrFail();
+
+        return $this->publicOrder($order, true);
+    }
+
+    /**
+     * Send e-mail after commit; a mail transport outage must never undo a payment.
+     */
+    public function notifyCustomerStatusChanged(OnlineOrder $order, string $title, string $description): void
+    {
+        $orderId = $order->id;
+
+        DB::afterCommit(function () use ($orderId, $title, $description): void {
+            $currentOrder = OnlineOrder::query()
+                ->with('vendor:id,business_name,city')
+                ->find($orderId);
+
+            if (! $currentOrder || ! filter_var($currentOrder->customer_email, FILTER_VALIDATE_EMAIL)) {
+                return;
+            }
+
+            $statusLabel = match ($currentOrder->status) {
+                'refund_pending' => 'Remboursement en cours',
+                'refund_required' => 'Remboursement à vérifier',
+                'refunded' => 'Commande remboursée',
+                'failed' => 'Paiement échoué',
+                'expired' => 'Paiement expiré',
+                'paid' => match ($currentOrder->fulfillment_status) {
+                    'preparing' => 'En préparation',
+                    'ready' => 'Prête à récupérer',
+                    'completed' => 'Commande remise',
+                    default => 'Commande confirmée',
+                },
+                default => 'Paiement en attente',
+            };
+
+            try {
+                Mail::to($currentOrder->customer_email)->send(new OnlineOrderStatusChanged(
+                    customerName: $currentOrder->customer_name,
+                    orderReference: $currentOrder->public_reference,
+                    eventTitle: $title,
+                    eventDescription: $description,
+                    statusLabel: $statusLabel,
+                    trackingUrl: $this->customerTrackingUrl($currentOrder),
+                    total: (float) $currentOrder->total,
+                    currency: $currentOrder->currency,
+                ));
+            } catch (Throwable $exception) {
+                Log::warning('Online order customer email notification failed.', [
+                    'online_order_id' => $currentOrder->id,
+                    'exception' => $exception::class,
+                ]);
+            }
+        });
+    }
+
+    /**
+     * @return array{expires:int,signature:string}
+     */
+    private function customerTrackingCredentials(OnlineOrder $order): array
+    {
+        $expires = now()->addDays(90)->timestamp;
+
+        return [
+            'expires' => $expires,
+            'signature' => hash_hmac('sha256', $order->public_reference.'|'.$expires, (string) config('app.key')),
+        ];
+    }
+
+    private function customerTrackingUrl(OnlineOrder $order): string
+    {
+        $frontendUrl = rtrim((string) (config('services.stripe.frontend_url') ?: config('app.url')), '/');
+        $tracking = $this->customerTrackingCredentials($order);
+
+        return $frontendUrl.'/shop?'.http_build_query([
+            'track' => $order->public_reference,
+            'track_expires' => $tracking['expires'],
+            'track_signature' => $tracking['signature'],
+        ], '', '&', PHP_QUERY_RFC3986);
     }
 
     /**
@@ -1120,6 +1299,7 @@ class OnlineCheckoutService
     {
         return [
             'checkout_url' => $url,
+            'tracking_url' => $this->customerTrackingUrl($order),
             'order_reference' => $order->public_reference,
             'total' => (float) $order->total,
             'currency' => $order->currency,
@@ -1131,14 +1311,33 @@ class OnlineCheckoutService
     /**
      * @return array<string, mixed>
      */
-    private function publicOrder(OnlineOrder $order): array
+    private function publicOrder(OnlineOrder $order, bool $customerSafe = false): array
     {
+        $order->loadMissing(['vendor:id,business_name,city', 'items', 'events']);
+
+        $visibleEvents = $order->events
+            ->filter(fn (OnlineOrderEvent $event): bool => $this->isCustomerVisibleOrderEvent($event))
+            ->sortBy('created_at')
+            ->map(fn (OnlineOrderEvent $event): array => [
+                'id' => $event->id,
+                'event_type' => $event->event_type,
+                'from_status' => $event->from_status,
+                'to_status' => $event->to_status,
+                'title' => $event->title,
+                'description' => $event->description,
+                'severity' => $event->severity,
+                'created_at' => $event->created_at?->toISOString(),
+            ])->values();
+
         return [
             'reference' => $order->public_reference,
             'status' => $order->status,
+            'fulfillment_status' => $order->fulfillment_status,
             'total' => (float) $order->total,
             'currency' => $order->currency,
             'paid_at' => $order->paid_at?->toISOString(),
+            'created_at' => $order->created_at?->toISOString(),
+            'updated_at' => $order->updated_at?->toISOString(),
             'vendor' => [
                 'id' => $order->vendor_id,
                 'name' => $order->vendor?->business_name,
@@ -1151,6 +1350,15 @@ class OnlineCheckoutService
                 'quantity' => (float) $item->quantity,
                 'line_total' => (float) $item->line_total,
             ])->values(),
+            'events' => $visibleEvents,
         ];
+    }
+
+    private function isCustomerVisibleOrderEvent(OnlineOrderEvent $event): bool
+    {
+        return $event->event_type === 'order.created'
+            || str_starts_with($event->event_type, 'checkout.')
+            || str_starts_with($event->event_type, 'refund.')
+            || str_starts_with($event->event_type, 'fulfillment.');
     }
 }

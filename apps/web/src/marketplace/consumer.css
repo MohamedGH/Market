@@ -281,3 +281,33 @@
   transform:none;
   box-shadow:none;
 }
+
+
+/* Customer order tracking */
+.marketplace-customer-tracking{margin:0 0 22px;border:1px solid #dfe9dc;background:#fff}
+.marketplace-customer-tracking .marketplace-order-status-head h3{margin-top:7px}
+.marketplace-fulfillment-progress{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:20px 0;padding:16px;border:1px solid #e7eee5;border-radius:13px;background:#f8fbf7}
+.marketplace-fulfillment-step{display:flex;align-items:flex-start;gap:8px;min-width:0;color:#889487}
+.marketplace-fulfillment-step>span{display:grid;place-items:center;flex:0 0 26px;width:26px;height:26px;border:1px solid #d8e2d5;border-radius:50%;background:#fff;font-size:11px;font-weight:700}
+.marketplace-fulfillment-step.is-complete{color:#315f3b}
+.marketplace-fulfillment-step.is-complete>span{border-color:#8bb58b;background:#e8f4e6}
+.marketplace-fulfillment-step.is-current>span{box-shadow:0 0 0 4px rgba(76,139,82,.12)}
+.marketplace-fulfillment-step strong,.marketplace-fulfillment-step small{display:block}
+.marketplace-fulfillment-step strong{font-size:11px}
+.marketplace-fulfillment-step small{margin-top:4px;color:#829080;font-size:9px;line-height:1.4}
+.marketplace-tracking-payment-state{display:flex;align-items:center;gap:9px;margin:18px 0;padding:13px;border:1px solid #f0e2c6;border-radius:10px;background:#fffaf0;color:#80663c;font-size:11px;line-height:1.5}
+.marketplace-customer-timeline{margin-top:19px;padding-top:17px;border-top:1px solid #e9eee7}
+.marketplace-customer-timeline-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.marketplace-customer-timeline h4{margin:0;font-size:13px}
+.marketplace-customer-timeline-heading p{margin:4px 0 0;color:#7e8a7e;font-size:10px}
+.marketplace-customer-event{position:relative;display:grid;grid-template-columns:12px 1fr;gap:10px;padding:10px 0}
+.marketplace-customer-event>span{width:9px;height:9px;margin-top:4px;border:2px solid #6c986a;border-radius:50%;background:#fff}
+.marketplace-customer-event.success>span{background:#6c986a}
+.marketplace-customer-event.warning>span,.marketplace-customer-event.critical>span{border-color:#c08a42}
+.marketplace-customer-event strong{font-size:11px}
+.marketplace-customer-event p{margin:4px 0;color:#68776a;font-size:10px;line-height:1.5}
+.marketplace-customer-event time{color:#899487;font-size:9px}
+.marketplace-tracking-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:15px;padding-top:12px;border-top:1px solid #edf1eb;color:#718071;font-size:9px}
+.marketplace-tracking-footer span{display:flex;align-items:center;gap:6px}
+@media(max-width:620px){.marketplace-fulfillment-progress{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px}.marketplace-customer-timeline-heading{align-items:flex-start}.marketplace-tracking-footer{flex-direction:column}}
+@media(max-width:380px){.marketplace-fulfillment-progress{grid-template-columns:1fr}}

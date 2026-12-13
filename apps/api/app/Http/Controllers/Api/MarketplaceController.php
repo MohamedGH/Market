@@ -90,6 +90,7 @@ class MarketplaceController extends VendorController
                 'id' => $order->id,
                 'reference' => $order->public_reference,
                 'status' => $order->status,
+                'fulfillment_status' => $order->fulfillment_status,
                 'customer_name' => $order->customer_name,
                 'customer_email' => $order->customer_email,
                 'total' => (float) $order->total,
@@ -260,6 +261,31 @@ class MarketplaceController extends VendorController
         $status = ($result['already_exists'] ?? false) || ($result['already_paid'] ?? false) ? 200 : 201;
 
         return response()->json($result, $status);
+    }
+
+    public function customerOrderTracking(Request $request, string $reference, OnlineCheckoutService $checkout): JsonResponse
+    {
+        $data = $request->validate([
+            'expires' => ['required', 'integer', 'min:1'],
+            'signature' => ['required', 'string', 'size:64'],
+        ]);
+
+        return response()->json([
+            'data' => $checkout->customerOrderTracking($reference, (int) $data['expires'], $data['signature']),
+        ]);
+    }
+
+    public function updateOrderFulfillment(Request $request, Vendor $vendor, OnlineOrder $order, OnlineCheckoutService $checkout): JsonResponse
+    {
+        $this->authorizeVendor($request, $vendor);
+        $data = $request->validate([
+            'status' => ['required', 'string', 'in:preparing,ready,completed'],
+        ]);
+
+        return response()->json([
+            'data' => $checkout->updateFulfillmentStatus($vendor, $order, $data['status']),
+            'message' => 'La progression de la commande a été mise à jour.',
+        ]);
     }
 
     public function checkoutStatus(string $sessionId, OnlineCheckoutService $checkout): JsonResponse

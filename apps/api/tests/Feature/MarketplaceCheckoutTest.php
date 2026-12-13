@@ -1112,4 +1112,109 @@ class MarketplaceCheckoutTest extends TestCase
 
         return $order->fresh();
     }
+
+    public function test_customer_tracking_requires_a_valid_temporary_signature_and_hides_internal_events(): void
+    {
+        $seller = $this->publishedSellerProduct();
+        $this->fakeStripeCheckout();
+
+        $response = $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $trackingUrl = (string) $response->json('tracking_url');
+        parse_str((string) parse_url($trackingUrl, PHP_URL_QUERY), $tracking);
+        $reference = $tracking['track'];
+        $expires = (int) $tracking['track_expires'];
+        $signature = $tracking['track_signature'];
+        $order = OnlineOrder::query()->where('public_reference', $reference)->firstOrFail();
+
+        $order->events()->create([
+            'vendor_id' => $seller['vendor_id'],
+            'event_type' => 'issue.acknowledged',
+            'from_status' => 'pending',
+            'to_status' => 'pending',
+            'title' => 'Note interne',
+            'description' => 'Cette note ne doit jamais être visible par le client.',
+            'severity' => 'info',
+            'metadata' => ['actor' => 'vendor'],
+        ]);
+
+        $path = '/api/marketplace/orders/'.$reference.'/tracking';
+        $this->getJson($path.'?expires='.$expires.'&signature='.$signature)
+            ->assertOk()
+            ->assertJsonPath('data.reference', $reference)
+            ->assertJsonPath('data.fulfillment_status', 'awaiting_payment')
+            ->assertJsonMissingPath('data.customer_email')
+            ->assertJsonMissing(['description' => 'Cette note ne doit jamais être visible par le client.']);
+
+        $this->getJson($path.'?expires='.$expires.'&signature='.str_repeat('0', 64))
+            ->assertForbidden();
+
+        $expired = now()->subMinute()->timestamp;
+        $this->getJson($path.'?expires='.$expired.'&signature='.$signature)
+            ->assertForbidden();
+    }
+
+    public function test_seller_fulfilment_moves_sequentially_and_appears_in_customer_timeline(): void
+    {
+        $seller = $this->publishedSellerProduct('fulfillment');
+        config([
+            'services.stripe.secret' => 'sk_test_market_connect',
+            'services.stripe.frontend_url' => 'http://localhost:5173',
+            'services.stripe.platform_fee_percent' => 0,
+        ]);
+        Http::fake([
+            'https://api.stripe.com/v1/accounts/acct_market_checkout_test_fulfillment' => Http::response([
+                'id' => 'acct_market_checkout_test_fulfillment',
+                'charges_enabled' => true,
+                'payouts_enabled' => true,
+            ], 200),
+            'https://api.stripe.com/v1/checkout/sessions' => Http::response([
+                'id' => 'cs_test_market_fulfillment',
+                'url' => 'https://checkout.stripe.test/fulfillment',
+                'status' => 'open',
+                'expires_at' => now()->addMinutes(45)->timestamp,
+            ], 200),
+        ]);
+
+        $checkout = $this->postJson('/api/marketplace/vendors/'.$seller['vendor_id'].'/checkout', [
+            'customer_name' => 'Alex Client',
+            'customer_email' => 'alex@example.test',
+            'items' => [['product_id' => $seller['product_id'], 'quantity' => 1]],
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated();
+
+        $order = OnlineOrder::query()->firstOrFail();
+        $order->update(['status' => 'paid', 'fulfillment_status' => 'confirmed']);
+        $headers = ['Authorization' => 'Bearer '.$seller['token']];
+        $endpoint = '/api/vendor/'.$seller['vendor_id'].'/online-orders/'.$order->id.'/fulfillment';
+
+        $this->withHeaders($headers)->patchJson($endpoint, ['status' => 'ready'])->assertStatus(422);
+        $this->withHeaders($headers)->patchJson($endpoint, ['status' => 'preparing'])
+            ->assertOk()
+            ->assertJsonPath('data.fulfillment_status', 'preparing');
+        $this->withHeaders($headers)->patchJson($endpoint, ['status' => 'preparing'])->assertOk();
+        $this->withHeaders($headers)->patchJson($endpoint, ['status' => 'ready'])
+            ->assertOk()
+            ->assertJsonPath('data.fulfillment_status', 'ready');
+        $this->withHeaders($headers)->patchJson($endpoint, ['status' => 'completed'])
+            ->assertOk()
+            ->assertJsonPath('data.fulfillment_status', 'completed');
+
+        $this->assertSame(1, $order->events()->where('event_type', 'fulfillment.preparing')->count());
+        $trackingUrl = (string) $checkout->json('tracking_url');
+        parse_str((string) parse_url($trackingUrl, PHP_URL_QUERY), $tracking);
+        $this->getJson('/api/marketplace/orders/'.$order->public_reference.'/tracking?expires='.$tracking['track_expires'].'&signature='.$tracking['track_signature'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'paid')
+            ->assertJsonPath('data.fulfillment_status', 'completed')
+            ->assertJsonFragment(['event_type' => 'fulfillment.preparing'])
+            ->assertJsonFragment(['event_type' => 'fulfillment.ready'])
+            ->assertJsonFragment(['event_type' => 'fulfillment.completed']);
+    }
+
 }

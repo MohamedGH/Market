@@ -28,6 +28,7 @@ Route::get('/health', function () {
 Route::get('/marketplace/products', [MarketplaceController::class, 'products']);
 Route::post('/marketplace/vendors/{vendor}/checkout', [MarketplaceController::class, 'checkout'])->middleware('throttle:10,1');
 Route::get('/marketplace/checkout/{sessionId}', [MarketplaceController::class, 'checkoutStatus'])->where('sessionId', 'cs_[A-Za-z0-9_]+');
+Route::get('/marketplace/orders/{reference}/tracking', [MarketplaceController::class, 'customerOrderTracking'])->whereUuid('reference')->middleware('throttle:60,1');
 
 Route::get('/markets', function () {
     return response()->json([
@@ -53,6 +54,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::prefix('vendor/{vendor}')->group(function (): void {
         Route::get('/online-orders', [MarketplaceController::class, 'vendorOrders']);
         Route::post('/online-orders/{order}/acknowledge', [MarketplaceController::class, 'acknowledgeOrderIssue']);
+        Route::patch('/online-orders/{order}/fulfillment', [MarketplaceController::class, 'updateOrderFulfillment']);
         Route::get('/online-order-events', [MarketplaceController::class, 'vendorOrderEvents']);
         Route::post('/online-order-events/{event}/read', [MarketplaceController::class, 'markVendorOrderEventRead']);
         Route::get('/payments/stripe/status', [StripeConnectController::class, 'status']);

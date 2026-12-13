@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, LoaderCircle, Minus, Plus, ShoppingBag, Store } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bell, CheckCircle2, CircleAlert, LoaderCircle, Minus, PackageCheck, Plus, RefreshCw, ShoppingBag, Store } from "lucide-react";
 import { ApiError, apiRequest } from "../lib/api";
 import "./consumer.css";
 
@@ -13,11 +13,14 @@ type MarketplaceProduct = {
   stock_quantity: number;
   vendor: { id: number; name: string; slug: string; city: string | null; checkout_enabled: boolean };
 };
-type CheckoutResponse = { checkout_url?: string; order_reference?: string; total?: number; currency?: string; already_paid?: boolean; status?: string };
+type CheckoutResponse = { checkout_url?: string; tracking_url?: string; order_reference?: string; total?: number; currency?: string; already_paid?: boolean; status?: string };
+type PublicOrderEvent = { id: number; event_type: string; from_status: string | null; to_status: string | null; title: string; description: string | null; severity: string; created_at: string };
 type PublicOrder = {
-  reference: string; status: string; total: number; currency: string; paid_at: string | null;
-  vendor: { id: number; name: string | null; city: string | null };
+  reference: string; status: string; fulfillment_status: string; total: number; currency: string;
+  paid_at: string | null; created_at: string; updated_at: string;
+  vendor: { id?: number; name: string | null; city: string | null };
   items: Array<{ product_id: number | null; label: string; quantity: number; line_total: number }>;
+  events: PublicOrderEvent[];
 };
 const money = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
 function statusLabel(status: string): string {
@@ -26,11 +29,23 @@ function statusLabel(status: string): string {
     case "refund_pending": return "Remboursement en cours";
     case "refunded": return "Paiement remboursé";
     case "refund_required": return "Le remboursement doit être vérifié par le vendeur";
+    case "awaiting_payment": return "En attente du paiement";
+    case "confirmed": return "Commande confirmée";
+    case "preparing": return "En préparation";
+    case "ready": return "Prête à récupérer";
+    case "completed": return "Commande remise";
     case "expired": return "Session de paiement expirée";
     case "failed": return "Paiement refusé";
     default: return "Paiement en cours de vérification";
   }
 }
+
+const fulfillmentSteps = [
+  { key: "confirmed", label: "Confirmée", detail: "Le paiement est validé" },
+  { key: "preparing", label: "Préparation", detail: "Le vendeur prépare les articles" },
+  { key: "ready", label: "Prête", detail: "Vous pouvez récupérer la commande" },
+  { key: "completed", label: "Remise", detail: "Commande récupérée" },
+];
 
 export default function ConsumerStorefront() {
   const [products, setProducts] = useState<MarketplaceProduct[]>([]);
@@ -58,9 +73,19 @@ export default function ConsumerStorefront() {
   const [notice, setNotice] = useState("");
   const [order, setOrder] = useState<PublicOrder | null>(null);
   const [checkingOrder, setCheckingOrder] = useState(false);
+  const [trackingReady, setTrackingReady] = useState(false);
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  const [trackingError, setTrackingError] = useState("");
+  const [lastTrackingUpdate, setLastTrackingUpdate] = useState<string | null>(null);
   const params = new URLSearchParams(window.location.search);
   const sessionId = params.get("session_id");
   const paymentResult = params.get("payment");
+  const trackReference = params.get("track");
+  const trackExpires = params.get("track_expires");
+  const trackSignature = params.get("track_signature");
+  const trackingPath = trackReference && trackExpires && trackSignature
+    ? "/marketplace/orders/" + encodeURIComponent(trackReference) + "/tracking?expires=" + encodeURIComponent(trackExpires) + "&signature=" + encodeURIComponent(trackSignature)
+    : null;
 
   const refreshProducts = useCallback(async () => {
     setLoading(true);
@@ -88,16 +113,20 @@ export default function ConsumerStorefront() {
   useEffect(() => {
     if (paymentResult === "cancelled") {
       setNotice("Paiement annulé : aucun encaissement n'a été confirmé. Vous pouvez vérifier votre panier et recommencer.");
-      window.history.replaceState(null, "", "/shop");
+      if (trackingPath) setTrackingReady(true);
+      else window.history.replaceState(null, "", "/shop");
       return;
     }
-    if (!sessionId) return;
+    if (!sessionId) {
+      if (trackingPath) setTrackingReady(true);
+      return;
+    }
 
     let active = true;
     setCheckingOrder(true);
     setError("");
     apiRequest<{ data: PublicOrder }>("/marketplace/checkout/" + encodeURIComponent(sessionId))
-      .then((result) => {
+      .then(async (result) => {
         if (!active) return;
         setOrder(result.data);
         setNotice(result.data.status === "paid"
@@ -113,9 +142,21 @@ export default function ConsumerStorefront() {
           });
           setCheckoutAttempts((current) => {
             const remaining = { ...current };
-            delete remaining[result.data.vendor.id];
+            if (result.data.vendor.id !== undefined) delete remaining[result.data.vendor.id];
             return remaining;
           });
+        }
+        if (trackingPath) {
+          try {
+            const tracked = await apiRequest<{ data: PublicOrder }>(trackingPath);
+            if (active) {
+              setOrder(tracked.data);
+              setLastTrackingUpdate(tracked.data.updated_at);
+              setTrackingReady(true);
+            }
+          } catch (reason) {
+            if (active) setTrackingError(reason instanceof Error ? reason.message : "Le suivi de commande est indisponible.");
+          }
         }
       })
       .catch((reason) => {
@@ -123,10 +164,41 @@ export default function ConsumerStorefront() {
       })
       .finally(() => {
         if (active) setCheckingOrder(false);
-        window.history.replaceState(null, "", "/shop");
+        const cleanUrl = trackingPath
+          ? "/shop?track=" + encodeURIComponent(trackReference ?? "") + "&track_expires=" + encodeURIComponent(trackExpires ?? "") + "&track_signature=" + encodeURIComponent(trackSignature ?? "")
+          : "/shop";
+        window.history.replaceState(null, "", cleanUrl);
       });
     return () => { active = false; };
-  }, [sessionId, paymentResult]);
+  }, [sessionId, paymentResult, trackingPath, trackReference, trackExpires, trackSignature]);
+
+  useEffect(() => {
+    if (!trackingPath || !trackingReady) return;
+    let active = true;
+    const refreshTracking = async () => {
+      if (!navigator.onLine) return;
+      setTrackingBusy(true);
+      try {
+        const result = await apiRequest<{ data: PublicOrder }>(trackingPath);
+        if (!active) return;
+        setOrder(result.data);
+        setLastTrackingUpdate(result.data.updated_at);
+        setTrackingError("");
+      } catch (reason) {
+        if (active) setTrackingError(reason instanceof Error ? reason.message : "Impossible d'actualiser le suivi.");
+      } finally {
+        if (active) setTrackingBusy(false);
+      }
+    };
+    void refreshTracking();
+    const interval = window.setInterval(() => void refreshTracking(), 20000);
+    window.addEventListener("online", refreshTracking);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("online", refreshTracking);
+    };
+  }, [trackingPath, trackingReady]);
 
   const sellers = useMemo(() => {
     const groups = new Map<number, { vendor: MarketplaceProduct["vendor"]; products: MarketplaceProduct[] }>();
@@ -224,16 +296,33 @@ export default function ConsumerStorefront() {
           {error && <div className="marketplace-alert error" role="alert"><CircleAlert size={17} /> {error}</div>}
           {notice && <div className="marketplace-alert info" role="status"><CheckCircle2 size={17} /> {notice}</div>}
 
+          {trackingError && <div className="marketplace-alert error" role="alert"><CircleAlert size={17} /> {trackingError}</div>}
           {order && (
-            <section className="marketplace-order-status" aria-live="polite">
+            <section className="marketplace-order-status marketplace-customer-tracking" aria-live="polite">
               <div className="marketplace-order-status-head">
-                <div><span className="marketplace-kicker">COMMANDE {order.reference.slice(0, 8).toUpperCase()}</span><h3>{statusLabel(order.status)}</h3></div>
-                {order.status === "paid" ? <CheckCircle2 size={25} /> : <CircleAlert size={25} />}
+                <div><span className="marketplace-kicker">SUIVI DE COMMANDE · #{order.reference.slice(-8).toUpperCase()}</span><h3>{order.status === "paid" ? statusLabel(order.fulfillment_status) : statusLabel(order.status)}</h3></div>
+                {order.status === "paid" ? <PackageCheck size={26} /> : <CircleAlert size={25} />}
               </div>
               <p>{order.vendor.name}{order.vendor.city ? " · " + order.vendor.city : ""}</p>
+              {order.status === "paid" ? (
+                <div className="marketplace-fulfillment-progress">
+                  {fulfillmentSteps.map((step, index) => {
+                    const activeIndex = fulfillmentSteps.findIndex((item) => item.key === order.fulfillment_status);
+                    const complete = index <= activeIndex;
+                    return <div key={step.key} className={"marketplace-fulfillment-step " + (complete ? "is-complete" : "") + (step.key === order.fulfillment_status ? " is-current" : "")}>
+                      <span>{complete ? <CheckCircle2 size={16} /> : index + 1}</span><div><strong>{step.label}</strong><small>{step.detail}</small></div>
+                    </div>;
+                  })}
+                </div>
+              ) : <div className="marketplace-tracking-payment-state"><CircleAlert size={16} /><span>{statusLabel(order.status)}. La préparation commencera après confirmation du paiement.</span></div>}
               <ul>{order.items.map((item, index) => <li key={index}><span>{item.quantity} × {item.label}</span><strong>{money.format(item.line_total)}</strong></li>)}</ul>
               <div className="marketplace-order-total"><span>Total</span><strong>{money.format(order.total)}</strong></div>
               {order.paid_at && <small>Paiement enregistré le {new Date(order.paid_at).toLocaleString("fr-FR")}</small>}
+              <div className="marketplace-customer-timeline">
+                <div className="marketplace-customer-timeline-heading"><div><h4>Historique</h4><p>Les étapes sont actualisées automatiquement.</p></div><button type="button" className="marketplace-secondary" onClick={() => { if (!trackingPath) return; setTrackingBusy(true); void apiRequest<{ data: PublicOrder }>(trackingPath).then((result) => { setOrder(result.data); setLastTrackingUpdate(result.data.updated_at); setTrackingError(""); }).catch((reason) => setTrackingError(reason instanceof Error ? reason.message : "Actualisation impossible.")).finally(() => setTrackingBusy(false)); }} disabled={!trackingPath || trackingBusy}><RefreshCw size={14} /> {trackingBusy ? "Actualisation…" : "Actualiser"}</button></div>
+                {order.events.length ? [...order.events].reverse().map((event) => <article key={event.id} className={"marketplace-customer-event " + event.severity}><span /><div><strong>{event.title}</strong><p>{event.description}</p><time>{new Date(event.created_at).toLocaleString("fr-FR")}</time></div></article>) : <p>Aucun événement enregistré pour le moment.</p>}
+              </div>
+              <div className="marketplace-tracking-footer"><span><Bell size={14} /> Notifications par e-mail lors des changements d'étape.</span><small>{lastTrackingUpdate ? "Dernière mise à jour : " + new Date(lastTrackingUpdate).toLocaleString("fr-FR") : "Suivi actualisé automatiquement."}</small></div>
             </section>
           )}
           {checkingOrder && <div className="marketplace-loading"><LoaderCircle size={18} /> Vérification du paiement auprès de Stripe…</div>}

@@ -12,7 +12,7 @@ class OnlineOrder extends Model
         'vendor_id', 'sale_id', 'public_reference', 'idempotency_key', 'payload_hash',
         'stripe_checkout_session_id', 'stripe_payment_intent_id',
         'customer_name', 'customer_email', 'subtotal', 'platform_fee',
-        'total', 'currency', 'status', 'expires_at', 'paid_at',
+        'total', 'currency', 'status', 'fulfillment_status', 'expires_at', 'paid_at',
         'issue_acknowledged_at', 'issue_acknowledgement_note', 'issue_acknowledged_by',
     ];
 
