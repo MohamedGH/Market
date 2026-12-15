@@ -39,7 +39,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;37.0.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+
+      - name: Normalize Android API 37 SDK directory for Gradle
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          test -d "$sdk_root/platforms/android-37.0"
+          if [ ! -e "$sdk_root/platforms/android-37" ]; then
+            ln -s "$sdk_root/platforms/android-37.0" "$sdk_root/platforms/android-37"
+          fi
 
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
