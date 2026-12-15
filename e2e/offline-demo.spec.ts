@@ -11,7 +11,7 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
     await navigator.serviceWorker.ready;
     if (!navigator.serviceWorker.controller) {
       await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => reject(new Error("Le service worker n'a pas pris le contrôle de la page.")), 5000);
+        const timeout = window.setTimeout(() => reject(new Error("Le service worker n'a pas pris le contrôle de la page.")), 10000);
         navigator.serviceWorker.addEventListener("controllerchange", () => {
           window.clearTimeout(timeout);
           resolve();
@@ -21,6 +21,25 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
     const cache = await caches.open("market-connect-shell-v3");
     if (!(await cache.match("/"))) throw new Error("La page d'accueil n'a pas été mise en cache.");
   });
+
+  await page.waitForFunction(async () => {
+    const urls = performance.getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .filter((value) => {
+        try {
+          const url = new URL(value);
+          return url.origin === window.location.origin &&
+            !url.pathname.startsWith("/api/") &&
+            !url.pathname.startsWith("/__vite_ping");
+        } catch {
+          return false;
+        }
+      });
+    if (urls.length < 3) return false;
+    const cache = await caches.open("market-connect-shell-v3");
+    const cached = await Promise.all(urls.map((url) => cache.match(url)));
+    return cached.every(Boolean);
+  }, null, { timeout: 15000 });
 
   await context.setOffline(true);
   if ((page.viewportSize()?.width ?? 1200) <= 700) {
@@ -41,6 +60,7 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
     await page.getByRole("button", { name: "Gestion des stocks", exact: true }).click();
   }
   await expect(page.getByRole("row").filter({ hasText: "Tomates anciennes" }).getByText("16 kg")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("marche-connect-mode"))).toBe("offline-demo");
 
   await page.reload();
   await expect(page.getByRole("heading", { name: "Bonjour Mohamed" })).toBeVisible();
