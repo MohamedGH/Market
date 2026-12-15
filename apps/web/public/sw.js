@@ -1,4 +1,4 @@
-const CACHE_NAME = "market-connect-shell-v2";
+const CACHE_NAME = "market-connect-shell-v3";
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -63,19 +63,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (["script", "style", "font", "image"].includes(request.destination)) {
+  if (request.destination !== "document") {
     event.respondWith((async () => {
       const cached = await caches.match(request);
       if (cached) return cached;
       try {
         const response = await fetch(request);
-        if (response.ok) {
+        if (response.ok && response.type === "basic") {
           const cache = await caches.open(CACHE_NAME);
           await cache.put(request, response.clone());
         }
         return response;
       } catch {
-        return new Response("", { status: 504, statusText: "Offline asset unavailable" });
+        return new Response("", { status: 504, statusText: "Offline resource unavailable" });
       }
     })());
   }

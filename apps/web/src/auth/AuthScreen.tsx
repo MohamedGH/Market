@@ -29,8 +29,10 @@ export default function AuthScreen({ onAuthenticated, onDemo }: Props) {
         undefined,
         { method: "POST", body: JSON.stringify(payload) },
       );
-      window.sessionStorage.setItem("marche-connect-token", session.token);
-      window.sessionStorage.setItem("marche-connect-session", JSON.stringify({ user: session.user, vendors: session.vendors }));
+      window.localStorage.setItem("marche-connect-token", session.token);
+      window.localStorage.setItem("marche-connect-session", JSON.stringify({ user: session.user, vendors: session.vendors }));
+      window.sessionStorage.removeItem("marche-connect-token");
+      window.sessionStorage.removeItem("marche-connect-session");
       onAuthenticated(session);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Connexion impossible.");

@@ -344,26 +344,32 @@ export default function App() {
   const [demo, setDemo] = useState(false);
 
   useEffect(() => {
-    const token = window.sessionStorage.getItem("marche-connect-token");
+    const token = window.localStorage.getItem("marche-connect-token")
+      ?? window.sessionStorage.getItem("marche-connect-token");
     if (!token) {
       setChecking(false);
       return;
     }
+    // Migrate sessions created by the previous tab-only storage to durable device storage.
+    window.localStorage.setItem("marche-connect-token", token);
 
     apiRequest<AuthMeResponse>("/auth/me", token)
       .then((result) => {
         const cached = { user: result.user, vendors: result.vendors };
-        window.sessionStorage.setItem("marche-connect-session", JSON.stringify(cached));
+        window.localStorage.setItem("marche-connect-session", JSON.stringify(cached));
         setSession({ token, ...cached });
       })
       .catch((reason) => {
         if (reason instanceof ApiError && reason.status === 0) {
-          const cachedValue = window.sessionStorage.getItem("marche-connect-session");
+          const cachedValue = window.localStorage.getItem("marche-connect-session")
+            ?? window.sessionStorage.getItem("marche-connect-session");
           if (cachedValue) {
             try {
               const cached = JSON.parse(cachedValue) as Pick<AuthSession, "user" | "vendors">;
+              window.localStorage.setItem("marche-connect-session", JSON.stringify(cached));
               setSession({ token, ...cached });
             } catch {
+              window.localStorage.removeItem("marche-connect-session");
               window.sessionStorage.removeItem("marche-connect-session");
             }
           }
@@ -377,6 +383,8 @@ export default function App() {
 
   async function logout() {
     const token = session?.token;
+    window.localStorage.removeItem("marche-connect-token");
+    window.localStorage.removeItem("marche-connect-session");
     window.sessionStorage.removeItem("marche-connect-token");
     window.sessionStorage.removeItem("marche-connect-session");
     setSession(null);

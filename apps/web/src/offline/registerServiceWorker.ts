@@ -11,7 +11,7 @@ export async function registerOfflineAppShell(): Promise<void> {
             const url = new URL(value);
             return url.origin === window.location.origin &&
               !url.pathname.startsWith("/api/") &&
-              /\.(js|css|woff2?|svg|png|webp)(\?|$)/i.test(url.pathname + url.search);
+              !url.pathname.startsWith("/__vite_ping");
           } catch {
             return false;
           }
