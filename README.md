@@ -371,6 +371,45 @@ docs/
 
 Voir ROADMAP.md, docs/PRODUCT_SPEC.md, docs/technical/API.md et CONTRIBUTING.md.
 
+## Déploiement Firebase Hosting — frontend
+
+Le frontend React/Vite est publié sur **Firebase Hosting**. La configuration se trouve dans `firebase.json` et le workflow `.github/workflows/firebase-hosting.yml` construit l'application, exécute les contrôles frontend et déploie le dossier `apps/web/dist` sur le canal live.
+
+### Configuration GitHub requise
+
+Dans le dépôt GitHub, ouvrir **Settings → Secrets and variables → Actions** et créer :
+
+| Type | Nom | Valeur |
+|---|---|---|
+| Variable | `FIREBASE_DEPLOY_ENABLED` | `true` |
+| Variable | `FIREBASE_PROJECT_ID` | ID du projet Firebase (pas son nom d'affichage) |
+| Variable | `MARKET_API_URL` | URL HTTPS publique de l'API Laravel, terminée par `/api` |
+| Secret | `FIREBASE_SERVICE_ACCOUNT` | Contenu JSON de la clé d'un compte de service autorisé à déployer Firebase Hosting |
+
+Le compte de service doit avoir les droits de déploiement Firebase Hosting sur le projet indiqué. La procédure officielle `firebase init hosting:github` peut créer le compte de service et la clé GitHub ; enregistrer alors la clé sous le nom exact `FIREBASE_SERVICE_ACCOUNT`. Ne jamais committer cette clé ni la placer dans une variable Vite.
+
+Une fois ces trois paramètres et le secret enregistrés, chaque push sur `main` déclenche le déploiement. Le workflow peut aussi être lancé depuis **Actions → Deploy Firebase Hosting → Run workflow**. Tant que `FIREBASE_DEPLOY_ENABLED` n'est pas à `true`, le job est volontairement ignoré.
+
+### Préparer l'API Laravel
+
+Firebase Hosting sert le frontend statique ; il **n'exécute pas l'API PHP/Laravel**. L'API doit déjà être accessible publiquement en HTTPS sur son propre hébergement, avec PostgreSQL/PostGIS, Redis, Meilisearch, les tâches planifiées et les secrets serveur configurés. Le Dockerfile actuel de développement ne constitue pas un déploiement de production.
+
+Sur l'hébergement de l'API, définir notamment :
+
+~~~dotenv
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://api.example.com
+CORS_ALLOWED_ORIGINS=https://PROJECT_ID.web.app,https://PROJECT_ID.firebaseapp.com
+STRIPE_FRONTEND_URL=https://PROJECT_ID.web.app
+~~~
+
+Remplacer `api.example.com` et `PROJECT_ID` par les véritables domaines. Ajouter également le domaine personnalisé Firebase, s'il y en a un, à `CORS_ALLOWED_ORIGINS`. Garder `APP_KEY`, les identifiants PostgreSQL/Redis/Meilisearch, les clés Stripe et les identifiants SMTP dans le gestionnaire de secrets de l'hébergeur API, jamais dans le frontend ou Git.
+
+`MARKET_API_URL` doit correspondre à l'URL de l'API suivie de `/api`, par exemple `https://api.example.com/api`. Le workflow refuse explicitement les URLs localhost et les URLs sans HTTPS afin d'éviter de publier une interface reliée à une API locale. Le code conserve le fallback localhost uniquement en développement ; en production, une configuration absente produit une erreur explicite.
+
+Après le premier déploiement, vérifier les domaines `https://PROJECT_ID.web.app` et `https://PROJECT_ID.firebaseapp.com`, la navigation directe vers `/shop`, le service worker `/sw.js`, puis les appels API et les retours Checkout Stripe. Le webhook Stripe doit continuer à pointer vers l'API, pas vers Firebase Hosting.
+
 ## Licence
 
 À définir avant toute distribution commerciale.

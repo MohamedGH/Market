@@ -1,4 +1,6 @@
-const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000/api").replace(/\/$/, "");
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
+const defaultApiUrl = import.meta.env.DEV ? "http://127.0.0.1:8000/api" : "";
+const API_BASE_URL = (configuredApiUrl || defaultApiUrl).replace(/\/+$/, "");
 
 export type ApiErrorPayload = {
   message?: string;
@@ -17,6 +19,10 @@ export async function apiRequest<T>(
   token?: string,
   init: RequestInit = {},
 ): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new ApiError("L'API de Marché Connect n'est pas configurée. Définissez VITE_API_URL avec l'adresse HTTPS de l'API Laravel.", 0);
+  }
+
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
