@@ -328,6 +328,10 @@ async function capture(page: Page, testInfo: TestInfo, fileName: string) {
 async function navigateVendorSection(page: Page, label: string) {
   const button = page.locator(".seller-nav button").filter({ hasText: label });
   await expect(button, `Le menu vendeur doit exposer la rubrique « ${label} »`).toHaveCount(1);
+  if (!(await button.isVisible())) {
+    await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+    await expect(button).toBeVisible();
+  }
   await button.scrollIntoViewIfNeeded();
   await button.click();
 }
@@ -343,7 +347,7 @@ const test = base.extend<{ apiState: MockApiState }>({
 });
 
 test("Produits — créer une référence et vérifier la mise à jour du catalogue", async ({ page, apiState }, testInfo) => {
-  await page.getByRole("button", { name: "Produits", exact: true }).click();
+  await navigateVendorSection(page, "Produits");
   await expect(page.getByRole("heading", { name: "Catalogue produits" })).toBeVisible();
   if (testInfo.project.name === "mobile-chromium") {
     const cards = page.locator(".seller-product-card-list");
@@ -383,7 +387,7 @@ test("Produits — créer une référence et vérifier la mise à jour du catalo
 test("Demandes clients — consulter les commandes et leurs statuts", async ({ page, apiState }, testInfo) => {
   void apiState;
   await navigateVendorSection(page, "Commandes en ligne");
-  await expect(page.getByRole("heading", { name: "Commandes de la marketplace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Suivi des commandes" })).toBeVisible();
   const orderView = page.locator(testInfo.project.name === "mobile-chromium" ? ".seller-order-card-list" : ".seller-desktop-table");
   await expect(orderView).toBeVisible();
   await expect(orderView.getByText("Sophie Martin")).toBeVisible();
@@ -453,7 +457,7 @@ test("Stocks — parcourir les onglets au clavier et ouvrir un mouvement", async
 });
 
 test("Ventes — composer un panier et enregistrer une vente en espèces", async ({ page, apiState }, testInfo) => {
-  await page.getByRole("button", { name: "Ventes & caisse", exact: true }).click();
+  await navigateVendorSection(page, "Ventes & caisse");
   await expect(page.getByRole("heading", { name: "Historique des ventes" })).toBeVisible();
   const saleView = page.locator(testInfo.project.name === "mobile-chromium" ? ".seller-sale-card-list" : ".seller-desktop-table");
   await expect(saleView).toBeVisible();

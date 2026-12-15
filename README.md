@@ -345,6 +345,35 @@ Après le premier chargement réussi, laisser l'application charger complètemen
 
 **Important :** le mode fixtures est un environnement de démonstration local. Les données restent sur cet appareil et ne sont pas synchronisées avec un compte vendeur ni sauvegardées dans un serveur. Il ne faut pas l'utiliser comme source comptable ou comme caisse de production. Pour une exploitation multi-appareils, il faudra réactiver une API et un mécanisme de synchronisation avec gestion des conflits.
 
+### Application Android autonome (APK)
+
+Pour utiliser Market sur Android **sans héberger le frontend et sans serveur au démarrage**, le dépôt fournit aussi une application Capacitor. Le build embarque les fichiers React compilés, les fixtures et le stockage local directement dans l'APK. Une fois l'APK installé, le mode « hors ligne avec fixtures locales » fonctionne sans réseau, sans Firebase et sans API Laravel.
+
+Un workflow GitHub Actions construit automatiquement un APK de débogage à chaque push sur `main` :
+- Ouvrir [les exécutions Android](https://github.com/MohamedGH/Market/actions/workflows/android-apk.yml).
+- Ouvrir la dernière exécution réussie.
+- Télécharger l'artefact `marche-connect-android-debug`.
+- Transférer `app-debug.apk` sur le téléphone Android et l'installer (autoriser l'installation depuis cette source si Android le demande).
+
+L'APK de débogage sert à l'installation et aux essais sur appareil ; il n'est pas signé avec une clé de publication Play Store. Aucune URL publique ne doit être configurée pour ce mode autonome.
+
+Pour produire l'APK localement sous Windows, avec Node 24, Android Studio et le SDK Android installés :
+
+~~~powershell
+pnpm install --no-frozen-lockfile
+pnpm build
+pnpm exec cap add android
+pnpm exec cap sync android
+cd android
+.\\gradlew.bat assembleDebug
+~~~
+
+Le fichier généré se trouve dans `android/app/build/outputs/apk/debug/app-debug.apk`. `cap add android` ne s'exécute qu'à la première création du projet natif ; pour les builds suivants, exécuter `pnpm build`, `pnpm exec cap sync android` puis Gradle.
+
+Le projet mobile utilise Capacitor 9 : le build Android nécessite Node.js 24 et cible Android 8 (API 26) ou ultérieur. Les instructions officielles sont disponibles dans [Installation Capacitor](https://capacitorjs.com/docs/getting-started), [environnement](https://capacitorjs.com/docs/getting-started/environment-setup) et [support Android](https://capacitorjs.com/docs/android).
+
+Sur iPhone/iPad, conserver la version PWA : son installation initiale nécessite une origine HTTPS et le premier chargement complet ; ensuite les données fixtures sont locales à l'appareil.
+
 ## Mode hors connexion vendeur
 
 Après une première ouverture avec connexion, le navigateur conserve une copie locale du catalogue et des stocks. Les ventes multi-produits, mouvements de stock, pertes et dépenses sont d'abord enregistrés dans IndexedDB sur l'appareil, puis envoyés à l'API dès le retour du réseau (événement `online`, retour dans l'onglet ou action manuelle). Le service worker met en cache l'application web pour permettre son rechargement hors connexion.

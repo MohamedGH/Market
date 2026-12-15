@@ -1,0 +1,8 @@
+{
+  "appId": "fr.marcheconnect.mobile",
+  "appName": "Marché Connect",
+  "webDir": "apps/web/dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

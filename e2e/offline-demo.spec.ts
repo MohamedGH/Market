@@ -9,6 +9,17 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
   await page.evaluate(async () => {
     if (!("serviceWorker" in navigator)) throw new Error("Service worker indisponible.");
     await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => reject(new Error("Le service worker n'a pas pris le contrôle de la page.")), 5000);
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          window.clearTimeout(timeout);
+          resolve();
+        }, { once: true });
+      });
+    }
+    const cache = await caches.open("market-connect-shell-v3");
+    if (!(await cache.match("/"))) throw new Error("La page d'accueil n'a pas été mise en cache.");
   });
 
   await context.setOffline(true);
@@ -32,8 +43,6 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
   await expect(page.getByRole("row").filter({ hasText: "Tomates anciennes" }).getByText("16 kg")).toBeVisible();
 
   await page.reload();
-  await expect(page.getByRole("button", { name: "Ouvrir le mode hors ligne avec fixtures locales" })).toBeVisible();
-  await page.getByRole("button", { name: "Ouvrir le mode hors ligne avec fixtures locales" }).click();
   await expect(page.getByRole("heading", { name: "Bonjour Mohamed" })).toBeVisible();
   if ((page.viewportSize()?.width ?? 1200) <= 700) {
     await page.locator(".demo-mobile-nav").getByRole("button", { name: "Stocks" }).click();

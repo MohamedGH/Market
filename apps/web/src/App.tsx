@@ -137,7 +137,7 @@ function SimplePage({ title, description, icon: Icon }: { title: string; descrip
   return <><SectionHeading title={title} subtitle={description} /><section className="panel empty-friendly"><div className="empty-icon"><Icon size={25} /></div><h3>Votre espace prend forme</h3><p>Cette section est prévue dans le produit. Son branchement aux données réelles sera réalisé dans les prochaines itérations.</p></section></>;
 }
 
-function DemoApp() {
+function DemoApp({ onExitDemo }: { onExitDemo: () => void }) {
   const [role,setRole]=useState<Role>("vendor");
   const [activePage,setActivePage]=useState("overview");
   const [query,setQuery]=useState("");
@@ -323,7 +323,7 @@ function DemoApp() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={()=>setMobileNavOpen(true)} aria-label="Ouvrir le menu"><Menu size={20} /></button><div className="breadcrumb">Marché Connect <span>/</span> <strong>{title}</strong></div></div><div className="topbar-actions"><span className={`offline-connection ${demoOnline?"network-online":"network-offline"}`} title="Les données de démonstration restent sur cet appareil"><i />{demoOnline?"Données locales":"Hors ligne"}</span><label className="search-box"><Search size={16} /><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Rechercher..." aria-label="Rechercher" /><kbd>⌘ K</kbd></label><div className="notice-wrap"><button className={`icon-button ${noticeOpen?"selected":""}`} onClick={()=>setNoticeOpen(!noticeOpen)} aria-label="Notifications"><Bell size={18} /><i /></button>{noticeOpen&&<div className="notice-popover"><strong>Notifications</strong><p><span className="notice-dot" /> 2 produits sont bientôt en rupture.</p><p><span className="notice-dot blue-dot" /> Votre prochain marché est demain.</p></div>}</div><div className="role-select-wrap"><select value={role} onChange={event=>changeRole(event.target.value as Role)} aria-label="Changer d'espace"><option value="vendor">Vendeur</option><option value="consumer">Consommateur</option><option value="organizer">Organisateur</option><option value="admin">Administration</option></select><ChevronDown size={14} /></div></div></header>
       <div className="content-area">
-        <div className="offline-demo-banner"><div><strong><span className="footer-status" /> Mode autonome · aucune API requise</strong><p>Fixtures locales modifiables, ventes et stocks conservés sur cet appareil.</p></div><div className="offline-demo-actions"><span>{storageMode==="indexeddb"?"Stockage IndexedDB":"Stockage local de secours"}</span><button className="button secondary" onClick={installApp}><Download size={15} /> Installer</button><button className="button secondary" onClick={()=>void resetFixtures()}>Réinitialiser</button></div></div>
+        <div className="offline-demo-banner"><div><strong><span className="footer-status" /> Mode autonome · aucune API requise</strong><p>Fixtures locales modifiables, ventes et stocks conservés sur cet appareil.</p></div><div className="offline-demo-actions"><span>{storageMode==="indexeddb"?"Stockage IndexedDB":"Stockage local de secours"}</span><button className="button secondary" onClick={installApp}><Download size={15} /> Installer</button><button className="button secondary" onClick={()=>void resetFixtures()}>Réinitialiser</button><button className="button secondary" onClick={onExitDemo}>Mode compte</button></div></div>
         {demoError&&<div className="offline-demo-error" role="alert">{demoError}<button onClick={()=>setDemoError("")} aria-label="Fermer le message"><X size={14}/></button></div>}
         {renderPage()}
       </div>
@@ -341,7 +341,7 @@ function DemoApp() {
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [checking, setChecking] = useState(true);
-  const [demo, setDemo] = useState(false);
+  const [demo, setDemo] = useState(() => window.localStorage.getItem("marche-connect-mode") === "offline-demo");
 
   useEffect(() => {
     const token = window.localStorage.getItem("marche-connect-token")
@@ -397,9 +397,9 @@ export default function App() {
     }
   }
 
-  if (demo) return <DemoApp />;
+  if (demo) return <DemoApp onExitDemo={() => { window.localStorage.removeItem("marche-connect-mode"); setDemo(false); }} />;
   if (checking) return <main className="auth-loading"><span className="seller-spinner" /> Vérification de votre session…</main>;
-  if (!session) return <AuthScreen onAuthenticated={setSession} onDemo={() => setDemo(true)} />;
+  if (!session) return <AuthScreen onAuthenticated={setSession} onDemo={() => { window.localStorage.setItem("marche-connect-mode", "offline-demo"); setDemo(true); }} />;
   if (session.vendors.length === 0) return <main className="auth-loading">Aucun espace vendeur n'est associé à ce compte. Contactez l'administration.</main>;
 
   return <SellerPortal token={session.token} user={session.user} vendor={session.vendors[0]} onLogout={() => void logout()} />;
