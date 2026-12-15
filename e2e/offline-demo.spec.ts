@@ -62,6 +62,9 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
   await expect(page.getByRole("row").filter({ hasText: "Tomates anciennes" }).getByText("16 kg")).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("marche-connect-mode"))).toBe("offline-demo");
 
+  // Reload online to verify durable IndexedDB persistence, then disconnect again and
+  // prove that the restored state remains fully usable without an API.
+  await context.setOffline(false);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Bonjour Mohamed" })).toBeVisible();
   if ((page.viewportSize()?.width ?? 1200) <= 700) {
@@ -70,5 +73,23 @@ test("mode fixtures : créer une vente hors réseau et la retrouver après recha
     await page.getByRole("button", { name: "Gestion des stocks", exact: true }).click();
   }
   await expect(page.getByRole("row").filter({ hasText: "Tomates anciennes" }).getByText("16 kg")).toBeVisible();
+
+  await context.setOffline(true);
+  if ((page.viewportSize()?.width ?? 1200) <= 700) {
+    await page.locator(".demo-mobile-nav").getByRole("button", { name: "Caisse" }).click();
+  } else {
+    await page.getByRole("button", { name: "Ventes & caisse", exact: true }).click();
+  }
+  await page.getByRole("button", { name: "Nouvelle vente", exact: true }).click();
+  await page.getByLabel("Produit").selectOption("P-001");
+  await page.getByLabel("Quantité").fill("1");
+  await page.getByLabel("Paiement").selectOption({ label: "Espèces" });
+  await page.getByRole("button", { name: "Enregistrer localement" }).click();
+  if ((page.viewportSize()?.width ?? 1200) <= 700) {
+    await page.locator(".demo-mobile-nav").getByRole("button", { name: "Stocks" }).click();
+  } else {
+    await page.getByRole("button", { name: "Gestion des stocks", exact: true }).click();
+  }
+  await expect(page.getByRole("row").filter({ hasText: "Tomates anciennes" }).getByText("15 kg")).toBeVisible();
   await context.setOffline(false);
 });
