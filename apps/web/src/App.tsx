@@ -10,6 +10,9 @@ import {
   Sparkles, Store, TrendingDown, TrendingUp, Users, Wallet, X, type LucideIcon,
 } from "lucide-react";
 import { initialProducts, initialSales, markets, sellers, type Product } from "./data";
+import { OFFLINE_DEMO_FIXTURES } from "./fixtures/offline-demo";
+import { applyOfflineDemoStockMovement, recordOfflineDemoSale, type DemoSale } from "./offline/demoModel";
+import { loadOfflineDemoData, resetOfflineDemoData, saveOfflineDemoData } from "./offline/demoStore";
 
 type Role = "vendor" | "consumer" | "organizer" | "admin";
 type NavItem = { id: string; label: string; icon: LucideIcon; group?: string };
@@ -97,12 +100,12 @@ function SalesPage({ sales, onNewSale, query }: { sales: typeof initialSales; on
   return <><SectionHeading title="Ventes & caisse" subtitle="Suivez les transactions et gérez votre activité au quotidien." action={<button className="button primary" onClick={onNewSale}><Plus size={17} /> Nouvelle vente</button>} /><div className="stats-grid compact"><StatCard title="Total aujourd'hui" value={money(sales.reduce((sum,s)=>sum+s.amount,0)+620.4)} note="toutes transactions" icon={Euro} /><StatCard title="Transactions" value="38" note="aujourd'hui" icon={ShoppingCart} tone="blue" /><StatCard title="Espèces" value={money(214.2)} note="31 % des ventes" icon={Wallet} tone="orange" /></div><section className="panel"><div className="panel-toolbar"><div><h3>Historique des ventes</h3><p>{filtered.length} transactions affichées</p></div><button className="select-button"><Filter size={14} /> Filtrer</button></div><div className="table-wrap"><table><thead><tr><th>RÉFÉRENCE</th><th>CLIENT</th><th>PRODUIT</th><th>HEURE</th><th>PAIEMENT</th><th>MONTANT</th><th>STATUT</th></tr></thead><tbody>{filtered.map(s=><tr key={s.id}><td className="mono">{s.id}</td><td>{s.customer}</td><td>{s.product}</td><td>{s.time}</td><td>{s.payment}</td><td className="amount">{money(s.amount)}</td><td><Badge>{s.status}</Badge></td></tr>)}</tbody></table></div></section></>;
 }
 
-function ProductsPage({ products }: { products: Product[] }) {
-  return <><SectionHeading title="Mes produits" subtitle="Votre catalogue commercial, vos prix et vos disponibilités." action={<button className="button primary"><Plus size={17} /> Ajouter un produit</button>} /><div className="product-grid">{products.map(p=><article className="product-card" key={p.id}><div className="product-card-art"><span>{p.emoji}</span><button aria-label="Plus d'options"><Ellipsis size={18} /></button></div><div className="product-card-body"><span className="product-category">{p.category}</span><h3>{p.name}</h3><div className="product-price">{money(p.price)} <small>/ {p.unit}</small></div><div className="product-card-foot"><span>{p.stock} en stock</span><Badge tone={p.stock===0||p.stock<10?"warning":"success"}>{p.status}</Badge></div></div></article>)}</div></>;
+function ProductsPage({ products, onAddProduct }: { products: Product[]; onAddProduct: () => void }) {
+  return <><SectionHeading title="Mes produits" subtitle="Votre catalogue local, disponible sans connexion." action={<button className="button primary" onClick={onAddProduct}><Plus size={17} /> Ajouter un produit</button>} /><div className="product-grid">{products.map(p=><article className="product-card" key={p.id}><div className="product-card-art"><span>{p.emoji}</span><button aria-label={`Produit ${p.name}`}><Ellipsis size={18} /></button></div><div className="product-card-body"><span className="product-category">{p.category}</span><h3>{p.name}</h3><div className="product-price">{money(p.price)} <small>/ {p.unit}</small></div><div className="product-card-foot"><span>{p.stock} en stock</span><Badge tone={p.stock===0||p.stock<10?"warning":"success"}>{p.status}</Badge></div></div></article>)}</div></>;
 }
 
-function StockPage({ products }: { products: Product[] }) {
-  return <><SectionHeading title="Gestion des stocks" subtitle="Visualisez les quantités disponibles et anticipez les ruptures." action={<button className="button primary"><Plus size={17} /> Mouvement de stock</button>} /><div className="stats-grid compact"><StatCard title="Références actives" value={String(products.length)} note="dans votre catalogue" icon={Package} /><StatCard title="Valeur du stock" value={money(products.reduce((sum,p)=>sum+p.price*p.stock,0))} note="estimation au prix public" icon={Euro} tone="blue" /><StatCard title="Alertes" value={String(products.filter(p=>p.stock<10).length)} note="à réapprovisionner" icon={TrendingDown} tone="orange" /></div><section className="panel"><div className="panel-head"><div><h3>Niveau des stocks</h3><p>Quantités disponibles par produit</p></div></div><div className="table-wrap"><table><thead><tr><th>PRODUIT</th><th>CATÉGORIE</th><th>DISPONIBLE</th><th>VENDU AUJOURD'HUI</th><th>ÉTAT</th></tr></thead><tbody>{products.map(p=><tr key={p.id}><td><span className="inline-product">{p.emoji} {p.name}</span></td><td>{p.category}</td><td className="amount">{p.stock} {p.unit}</td><td>{p.sold}</td><td><Badge tone={p.stock<10?"warning":"success"}>{p.status}</Badge></td></tr>)}</tbody></table></div></section></>;
+function StockPage({ products, onStockMovement }: { products: Product[]; onStockMovement: () => void }) {
+  return <><SectionHeading title="Gestion des stocks" subtitle="Les entrées et sorties sont enregistrées immédiatement sur cet appareil." action={<button className="button primary" onClick={onStockMovement}><Plus size={17} /> Mouvement de stock</button>} /><div className="stats-grid compact"><StatCard title="Références actives" value={String(products.length)} note="dans votre catalogue" icon={Package} /><StatCard title="Valeur du stock" value={money(products.reduce((sum,p)=>sum+p.price*p.stock,0))} note="estimation au prix public" icon={Euro} tone="blue" /><StatCard title="Alertes" value={String(products.filter(p=>p.stock<10).length)} note="à réapprovisionner" icon={TrendingDown} tone="orange" /></div><section className="panel"><div className="panel-head"><div><h3>Niveau des stocks</h3><p>Quantités disponibles par produit</p></div></div><div className="table-wrap"><table><thead><tr><th>PRODUIT</th><th>CATÉGORIE</th><th>DISPONIBLE</th><th>VENDU AUJOURD'HUI</th><th>ÉTAT</th></tr></thead><tbody>{products.map(p=><tr key={p.id}><td><span className="inline-product">{p.emoji} {p.name}</span></td><td>{p.category}</td><td className="amount">{p.stock} {p.unit}</td><td>{p.sold}</td><td><Badge tone={p.stock<10?"warning":"success"}>{p.status}</Badge></td></tr>)}</tbody></table></div></section></>;
 }
 
 function MarketsPage() {
@@ -138,22 +141,146 @@ function DemoApp() {
   const [role,setRole]=useState<Role>("vendor");
   const [activePage,setActivePage]=useState("overview");
   const [query,setQuery]=useState("");
-  const [products]=useState(initialProducts);
-  const [sales,setSales]=useState(initialSales);
+  const [products,setProducts]=useState<Product[]>(initialProducts);
+  const [sales,setSales]=useState<DemoSale[]>(initialSales);
   const [saleOpen,setSaleOpen]=useState(false);
-  const [saleAmount,setSaleAmount]=useState("12.50");
+  const [stockOpen,setStockOpen]=useState(false);
+  const [productOpen,setProductOpen]=useState(false);
+  const [saleProductId,setSaleProductId]=useState(initialProducts[0]?.id ?? "");
+  const [saleQuantity,setSaleQuantity]=useState("1");
+  const [salePayment,setSalePayment]=useState("Espèces");
+  const [stockProductId,setStockProductId]=useState(initialProducts[0]?.id ?? "");
+  const [stockQuantity,setStockQuantity]=useState("1");
+  const [stockMovement,setStockMovement]=useState<"receipt"|"issue">("receipt");
+  const [newProductName,setNewProductName]=useState("");
+  const [newProductPrice,setNewProductPrice]=useState("2.50");
+  const [newProductStock,setNewProductStock]=useState("10");
   const [noticeOpen,setNoticeOpen]=useState(false);
   const [mobileNavOpen,setMobileNavOpen]=useState(false);
+  const [demoReady,setDemoReady]=useState(false);
+  const [demoOnline,setDemoOnline]=useState(navigator.onLine);
+  const [storageMode,setStorageMode]=useState<"indexeddb"|"localStorage">("indexeddb");
+  const [demoError,setDemoError]=useState("");
+  const [installPrompt,setInstallPrompt]=useState<(Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null>(null);
+  const [installHelpOpen,setInstallHelpOpen]=useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void loadOfflineDemoData(OFFLINE_DEMO_FIXTURES).then((result) => {
+      if (!active) return;
+      setProducts(result.data.products);
+      setSales(result.data.sales);
+      setStorageMode(result.storage);
+      setDemoReady(true);
+    }).catch((reason) => {
+      if (active) {
+        setDemoError(reason instanceof Error ? reason.message : "Le stockage local est indisponible.");
+        setDemoReady(true);
+      }
+    });
+    const online = () => setDemoOnline(navigator.onLine);
+    window.addEventListener("online", online);
+    window.addEventListener("offline", online);
+    const installable = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> });
+    };
+    window.addEventListener("beforeinstallprompt", installable);
+    return () => {
+      active = false;
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", online);
+      window.removeEventListener("beforeinstallprompt", installable);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!demoReady) return;
+    void saveOfflineDemoData({ products, sales })
+      .then(setStorageMode)
+      .catch((reason) => setDemoError(reason instanceof Error ? reason.message : "L'enregistrement local a échoué."));
+  }, [demoReady, products, sales]);
   const nav=navByRole[role];
   const title=nav.find(item=>item.id===activePage)?.label??"Vue d'ensemble";
   const visibleProducts=useMemo(()=>products.filter(p=>`${p.name} ${p.category}`.toLowerCase().includes(query.toLowerCase())),[products,query]);
 
   const changeRole=(value:Role)=>{setRole(value);setActivePage("overview");setMobileNavOpen(false);};
-  const addSale=()=>{
-    const parsed=Number(saleAmount.replace(",","."));
-    if(!Number.isFinite(parsed)||parsed<=0)return;
-    setSales(current=>[{id:`V-${1050+current.length}`,customer:"Client comptoir",product:"Vente enregistrée",amount:parsed,payment:"Espèces",time:new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"}),status:"Payée"},...current]);
-    setSaleOpen(false);setSaleAmount("12.50");
+  const addSale = () => {
+    try {
+      const result = recordOfflineDemoSale(products, sales, {
+        productId: saleProductId,
+        quantity: Number(saleQuantity),
+        payment: salePayment,
+      });
+      setProducts(result.products);
+      setSales(result.sales);
+      setSaleOpen(false);
+      setSaleQuantity("1");
+      setDemoError("");
+    } catch (reason) {
+      setDemoError(reason instanceof Error ? reason.message : "La vente n'a pas pu être enregistrée.");
+    }
+  };
+
+  const addStockMovement = () => {
+    try {
+      setProducts(current => applyOfflineDemoStockMovement(current, stockProductId, stockMovement, Number(stockQuantity)));
+      setStockOpen(false);
+      setStockQuantity("1");
+      setDemoError("");
+    } catch (reason) {
+      setDemoError(reason instanceof Error ? reason.message : "Le mouvement de stock est invalide.");
+    }
+  };
+
+  const addProduct = () => {
+    const name = newProductName.trim();
+    const price = Number(newProductPrice);
+    const stock = Number(newProductStock);
+    if (!name || !Number.isFinite(price) || price <= 0 || !Number.isFinite(stock) || stock < 0) {
+      setDemoError("Renseignez un nom, un prix positif et un stock valide.");
+      return;
+    }
+    const product: Product = {
+      id: `P-LOCAL-${Date.now()}`,
+      name,
+      category: "Divers",
+      price,
+      unit: "unité",
+      stock,
+      sold: 0,
+      status: stock === 0 ? "Épuisé" : stock <= 9 ? "Stock faible" : "Disponible",
+      emoji: "🧺",
+    };
+    setProducts(current => [...current, product]);
+    setNewProductName("");
+    setNewProductPrice("2.50");
+    setNewProductStock("10");
+    setProductOpen(false);
+    setDemoError("");
+  };
+
+  const resetFixtures = async () => {
+    if (!window.confirm("Réinitialiser les ventes et les stocks aux fixtures de démonstration ?")) return;
+    setProducts(OFFLINE_DEMO_FIXTURES.products.map(product => ({ ...product })));
+    setSales(OFFLINE_DEMO_FIXTURES.sales.map(sale => ({ ...sale })));
+    setDemoError("");
+    try {
+      const storage = await resetOfflineDemoData(OFFLINE_DEMO_FIXTURES);
+      setStorageMode(storage);
+    } catch (reason) {
+      setDemoError(reason instanceof Error ? reason.message : "La réinitialisation locale a échoué.");
+    }
+  };
+
+  const installApp = async () => {
+    if (!installPrompt) {
+      setInstallHelpOpen(true);
+      return;
+    }
+    await installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
   };
 
   const renderPage=()=>{
@@ -161,8 +288,8 @@ function DemoApp() {
       switch(activePage){
         case "overview":return <VendorOverview products={products} sales={sales} onNewSale={()=>setSaleOpen(true)} />;
         case "sales":return <SalesPage sales={sales} onNewSale={()=>setSaleOpen(true)} query={query} />;
-        case "products":return <ProductsPage products={visibleProducts} />;
-        case "stocks":return <StockPage products={products} />;
+        case "products":return <ProductsPage products={visibleProducts} onAddProduct={()=>setProductOpen(true)} />;
+        case "stocks":return <StockPage products={products} onStockMovement={()=>setStockOpen(true)} />;
         case "markets":return <MarketsPage />;
         case "customers":return <CustomersPage />;
         case "reports":return <ReportsPage />;
@@ -182,6 +309,8 @@ function DemoApp() {
     return <SimplePage title={title} description="Administration et supervision de la plateforme." icon={nav.find(n=>n.id===activePage)?.icon??Settings} />;
   };
 
+  if (!demoReady) return <main className="auth-loading"><span className="seller-spinner" /> Chargement des fixtures locales…</main>;
+
   return <div className="app-shell">
     {mobileNavOpen&&<button className="mobile-scrim" aria-label="Fermer le menu" onClick={()=>setMobileNavOpen(false)} />}
     <aside className={`sidebar ${mobileNavOpen?"open":""}`}>
@@ -192,11 +321,19 @@ function DemoApp() {
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><CircleHelp size={17} /></div><strong>Besoin d'aide ?</strong><p>Retrouvez nos conseils pour démarrer.</p><button>Centre d'aide <ArrowUpRight size={13} /></button></div><div className="profile-row"><div className="profile-avatar">MG</div><div><strong>Mohamed G.</strong><small>Compte démonstration</small></div><button aria-label="Options du compte"><Ellipsis size={19} /></button></div></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={()=>setMobileNavOpen(true)} aria-label="Ouvrir le menu"><Menu size={20} /></button><div className="breadcrumb">Marché Connect <span>/</span> <strong>{title}</strong></div></div><div className="topbar-actions"><label className="search-box"><Search size={16} /><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Rechercher..." aria-label="Rechercher" /><kbd>⌘ K</kbd></label><div className="notice-wrap"><button className={`icon-button ${noticeOpen?"selected":""}`} onClick={()=>setNoticeOpen(!noticeOpen)} aria-label="Notifications"><Bell size={18} /><i /></button>{noticeOpen&&<div className="notice-popover"><strong>Notifications</strong><p><span className="notice-dot" /> 2 produits sont bientôt en rupture.</p><p><span className="notice-dot blue-dot" /> Votre prochain marché est demain.</p></div>}</div><div className="role-select-wrap"><select value={role} onChange={event=>changeRole(event.target.value as Role)} aria-label="Changer d'espace"><option value="vendor">Vendeur</option><option value="consumer">Consommateur</option><option value="organizer">Organisateur</option><option value="admin">Administration</option></select><ChevronDown size={14} /></div></div></header>
-      <div className="content-area">{renderPage()}</div>
-      <footer className="app-footer"><span>© 2026 Marché Connect</span><span><span className="footer-status" /> Mode démonstration</span><span>Version 0.1.0</span></footer>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={()=>setMobileNavOpen(true)} aria-label="Ouvrir le menu"><Menu size={20} /></button><div className="breadcrumb">Marché Connect <span>/</span> <strong>{title}</strong></div></div><div className="topbar-actions"><span className={`offline-connection ${demoOnline?"network-online":"network-offline"}`} title="Les données de démonstration restent sur cet appareil"><i />{demoOnline?"Données locales":"Hors ligne"}</span><label className="search-box"><Search size={16} /><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Rechercher..." aria-label="Rechercher" /><kbd>⌘ K</kbd></label><div className="notice-wrap"><button className={`icon-button ${noticeOpen?"selected":""}`} onClick={()=>setNoticeOpen(!noticeOpen)} aria-label="Notifications"><Bell size={18} /><i /></button>{noticeOpen&&<div className="notice-popover"><strong>Notifications</strong><p><span className="notice-dot" /> 2 produits sont bientôt en rupture.</p><p><span className="notice-dot blue-dot" /> Votre prochain marché est demain.</p></div>}</div><div className="role-select-wrap"><select value={role} onChange={event=>changeRole(event.target.value as Role)} aria-label="Changer d'espace"><option value="vendor">Vendeur</option><option value="consumer">Consommateur</option><option value="organizer">Organisateur</option><option value="admin">Administration</option></select><ChevronDown size={14} /></div></div></header>
+      <div className="content-area">
+        <div className="offline-demo-banner"><div><strong><span className="footer-status" /> Mode autonome · aucune API requise</strong><p>Fixtures locales modifiables, ventes et stocks conservés sur cet appareil.</p></div><div className="offline-demo-actions"><span>{storageMode==="indexeddb"?"Stockage IndexedDB":"Stockage local de secours"}</span><button className="button secondary" onClick={installApp}><Download size={15} /> Installer</button><button className="button secondary" onClick={()=>void resetFixtures()}>Réinitialiser</button></div></div>
+        {demoError&&<div className="offline-demo-error" role="alert">{demoError}<button onClick={()=>setDemoError("")} aria-label="Fermer le message"><X size={14}/></button></div>}
+        {renderPage()}
+      </div>
+      <footer className="app-footer"><span>© 2026 Marché Connect</span><span><span className="footer-status" /> Données conservées localement</span><span>Mode hors ligne · v0.2.0</span></footer>
     </main>
-    {saleOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setSaleOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="sale-title"><div className="modal-head"><div><span className="eyebrow">CAISSE RAPIDE</span><h2 id="sale-title">Enregistrer une vente</h2></div><button className="icon-button" onClick={()=>setSaleOpen(false)} aria-label="Fermer"><X size={18} /></button></div><label className="field-label">Montant encaissé (€)<input autoFocus type="number" min="0.01" step="0.01" value={saleAmount} onChange={event=>setSaleAmount(event.target.value)} /></label><div className="modal-note"><Check size={16} /> Démonstration locale : cette vente reste dans la session du navigateur.</div><div className="modal-actions"><button className="button secondary" onClick={()=>setSaleOpen(false)}>Annuler</button><button className="button primary" onClick={addSale}>Enregistrer la vente <ArrowUpRight size={15} /></button></div></section></div>}
+    {saleOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setSaleOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="sale-title"><div className="modal-head"><div><span className="eyebrow">CAISSE HORS LIGNE</span><h2 id="sale-title">Enregistrer une vente</h2></div><button className="icon-button" onClick={()=>setSaleOpen(false)} aria-label="Fermer"><X size={18} /></button></div><label className="field-label">Produit<select value={saleProductId} onChange={event=>setSaleProductId(event.target.value)}>{products.map(product=><option key={product.id} value={product.id}>{product.name} · {money(product.price)} · {product.stock} {product.unit}</option>)}</select></label><div className="demo-form-grid"><label className="field-label">Quantité<input autoFocus type="number" min="0.001" step="0.001" value={saleQuantity} onChange={event=>setSaleQuantity(event.target.value)} /></label><label className="field-label">Paiement<select value={salePayment} onChange={event=>setSalePayment(event.target.value)}><option>Espèces</option><option>Virement</option><option>Autre</option></select></label></div><div className="modal-note"><Check size={16} /> Total : {money((products.find(product=>product.id===saleProductId)?.price??0)*Number(saleQuantity||0))} · le stock sera débité immédiatement et sauvegardé.</div><div className="modal-actions"><button className="button secondary" onClick={()=>setSaleOpen(false)}>Annuler</button><button className="button primary" onClick={addSale}>Enregistrer localement <ArrowUpRight size={15} /></button></div></section></div>}
+    {stockOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setStockOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="stock-title"><div className="modal-head"><div><span className="eyebrow">INVENTAIRE LOCAL</span><h2 id="stock-title">Mouvement de stock</h2></div><button className="icon-button" onClick={()=>setStockOpen(false)} aria-label="Fermer"><X size={18}/></button></div><label className="field-label">Produit<select value={stockProductId} onChange={event=>setStockProductId(event.target.value)}>{products.map(product=><option key={product.id} value={product.id}>{product.name} · {product.stock} {product.unit}</option>)}</select></label><div className="demo-form-grid"><label className="field-label">Opération<select value={stockMovement} onChange={event=>setStockMovement(event.target.value as "receipt"|"issue")}><option value="receipt">Entrée</option><option value="issue">Sortie</option></select></label><label className="field-label">Quantité<input type="number" min="0.001" step="0.001" value={stockQuantity} onChange={event=>setStockQuantity(event.target.value)}/></label></div><div className="modal-actions"><button className="button secondary" onClick={()=>setStockOpen(false)}>Annuler</button><button className="button primary" onClick={addStockMovement}>Enregistrer le mouvement</button></div></section></div>}
+    {productOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setProductOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="product-title"><div className="modal-head"><div><span className="eyebrow">CATALOGUE LOCAL</span><h2 id="product-title">Ajouter un produit</h2></div><button className="icon-button" onClick={()=>setProductOpen(false)} aria-label="Fermer"><X size={18}/></button></div><label className="field-label">Nom du produit<input autoFocus value={newProductName} onChange={event=>setNewProductName(event.target.value)} maxLength={100}/></label><div className="demo-form-grid"><label className="field-label">Prix (€)<input type="number" min="0.01" step="0.01" value={newProductPrice} onChange={event=>setNewProductPrice(event.target.value)}/></label><label className="field-label">Stock initial<input type="number" min="0" step="0.001" value={newProductStock} onChange={event=>setNewProductStock(event.target.value)}/></label></div><div className="modal-actions"><button className="button secondary" onClick={()=>setProductOpen(false)}>Annuler</button><button className="button primary" onClick={addProduct}>Ajouter au catalogue local</button></div></section></div>}
+    {installHelpOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setInstallHelpOpen(false);}}><section className="sale-modal" role="dialog" aria-modal="true" aria-labelledby="install-title"><div className="modal-head"><div><span className="eyebrow">APPLICATION MOBILE</span><h2 id="install-title">Installer Marché Connect</h2></div><button className="icon-button" onClick={()=>setInstallHelpOpen(false)} aria-label="Fermer"><X size={18}/></button></div><p className="install-instructions"><strong>Android (Chrome)</strong><br/>Ouvrez le menu ⋮ puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».</p><p className="install-instructions"><strong>iPhone / iPad (Safari)</strong><br/>Touchez Partager, puis « Sur l'écran d'accueil ».</p><p className="modal-note"><Check size={16}/>Après une première ouverture connectée et l'installation, les fixtures et actions locales restent disponibles sans réseau.</p><div className="modal-actions"><button className="button primary" onClick={()=>setInstallHelpOpen(false)}>Compris</button></div></section></div>}
+    <nav className="demo-mobile-nav" aria-label="Navigation rapide"><button className={activePage==="overview"?"active":""} onClick={()=>setActivePage("overview")}><LayoutDashboard size={18}/><span>Accueil</span></button><button className={activePage==="sales"?"active":""} onClick={()=>setActivePage("sales")}><ShoppingCart size={18}/><span>Caisse</span></button><button className={activePage==="products"?"active":""} onClick={()=>setActivePage("products")}><Package size={18}/><span>Produits</span></button><button className={activePage==="stocks"?"active":""} onClick={()=>setActivePage("stocks")}><Store size={18}/><span>Stocks</span></button></nav>
   </div>;
 }
 

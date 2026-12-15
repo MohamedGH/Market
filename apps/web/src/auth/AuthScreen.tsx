@@ -93,7 +93,8 @@ export default function AuthScreen({ onAuthenticated, onDemo }: Props) {
 
           <p className="auth-security-note"><LockKeyhole size={13} /> Vos données professionnelles sont accessibles uniquement à votre compte.</p>
           <a className="auth-marketplace-link" href="/shop">Découvrir les produits et commander en ligne <ArrowRight size={14} /></a>
-          <button type="button" className="auth-demo-link" onClick={onDemo}>Explorer l'ancienne démonstration sans compte</button>
+          <button type="button" className="auth-demo-link auth-offline-demo" onClick={onDemo}>Ouvrir le mode hors ligne avec fixtures locales</button>
+          <p className="auth-offline-note">Sans création de compte, sans API et sans envoi de données. Les modifications restent sur cet appareil.</p>
         </div>
       </section>
     </main>
